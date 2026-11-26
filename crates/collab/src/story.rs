@@ -5,7 +5,7 @@
 //! - 인라인 개체(U+FFFC): `{"obj": InlineObject}` embed + 글자 서식 속성.
 //! - 단락 끝: `{"p": 1}` embed. 단락 서식은 그 embed의 속성(ParaProps 키 + `$mark` + `$section`).
 //!   수동 줄바꿈 `\n`이 단락 글 안에 있으므로 단락 끝은 글자가 아니라 embed로 둔다.
-//! - 표: 지금은 `{"table": Table}` 통째 embed(임시. 표 맵으로 바꿀 예정).
+//! - 표: `{"table": <표 id>}` embed. 표의 내용(행·열·칸 속성·칸 글)은 `tables.rs`의 표 맵에 있다.
 
 use std::sync::Arc;
 
@@ -57,19 +57,32 @@ fn para_attrs(p: &Paragraph) -> Option<Attrs> {
     (!a.is_empty()).then_some(a)
 }
 
-/// 스토리(블록 목록)를 Delta로.
-pub fn blocks_to_delta(blocks: &[Arc<Block>]) -> Delta {
+/// 스토리(블록 목록)를 Delta로. 표는 `table_id(k, 표)`가 정한 id의 embed가 된다(k = 이 스토리의 k번째 표).
+pub fn blocks_to_delta(blocks: &[Arc<Block>], table_id: &mut dyn FnMut(usize, &Table) -> u64) -> Delta {
     let mut d = Delta::new();
+    let mut k = 0usize;
     for b in blocks {
         match &**b {
             Block::Para(p) => push_para(&mut d, p),
             Block::Table(t) => {
-                let v = serde_json::to_value(t).unwrap_or(Value::Null);
-                d = d.insert_embed(serde_json::json!({ "table": v }), None);
+                let id = table_id(k, t);
+                k += 1;
+                d = d.insert_embed(serde_json::json!({ "table": id }), None);
             }
         }
     }
     d
+}
+
+/// 이 스토리 delta의 표 id를 나타나는 순서대로.
+pub fn table_ids(d: &Delta) -> Vec<u64> {
+    d.ops()
+        .iter()
+        .filter_map(|op| match op {
+            Op::Insert { ins: Insert::Embed(v), .. } => v.get("table").and_then(Value::as_u64),
+            _ => None,
+        })
+        .collect()
 }
 
 fn push_para(d: &mut Delta, p: &Paragraph) {
@@ -111,7 +124,8 @@ fn from_attrs<T: serde::de::DeserializeOwned + Default>(a: Option<&Attrs>) -> Re
 }
 
 /// Delta(삽입만 있는 문서)를 블록 목록으로.
-pub fn delta_to_blocks(d: &Delta) -> Result<Blocks, StoryError> {
+/// `table(id)`는 표 맵에서 그 id의 표를 만들어 준다.
+pub fn delta_to_blocks(d: &Delta, table: &mut dyn FnMut(u64) -> Result<Table, StoryError>) -> Result<Blocks, StoryError> {
     let mut out: Blocks = Vec::new();
     let mut cur = Paragraph::new();
     let mut dirty = false;
@@ -151,9 +165,8 @@ pub fn delta_to_blocks(d: &Delta) -> Result<Blocks, StoryError> {
                     if dirty {
                         return Err(StoryError::Bad("단락 중간의 표".into()));
                     }
-                    let t: Table =
-                        serde_json::from_value(t.clone()).map_err(|e| StoryError::Bad(e.to_string()))?;
-                    out.push(Arc::new(Block::Table(t)));
+                    let id = t.as_u64().ok_or_else(|| StoryError::Bad("표 id가 숫자가 아니다".into()))?;
+                    out.push(Arc::new(Block::Table(table(id)?)));
                 } else {
                     return Err(StoryError::Bad("모르는 embed".into()));
                 }
@@ -164,18 +177,6 @@ pub fn delta_to_blocks(d: &Delta) -> Result<Blocks, StoryError> {
         return Err(StoryError::Unterminated);
     }
     Ok(out)
-}
-
-/// 두 스토리의 차이(로컬 편집 한 번을 op로 뽑는다).
-pub fn diff_blocks(before: &[Arc<Block>], after: &[Arc<Block>]) -> Delta {
-    blocks_to_delta(before).diff(&blocks_to_delta(after))
-}
-
-/// 원격 변경을 스토리에 적용한다. 길이·글자 경계가 맞지 않는 변경은 적용하지 않고 오류로 돌려준다.
-pub fn apply_to_blocks(blocks: &[Arc<Block>], change: &Delta) -> Result<Blocks, StoryError> {
-    let doc = blocks_to_delta(blocks);
-    doc.check_on(change).map_err(StoryError::Bad)?;
-    delta_to_blocks(&doc.compose(change))
 }
 
 fn add_run(p: &mut Paragraph, s: &str, props: CharProps) {
@@ -190,11 +191,11 @@ fn add_run(p: &mut Paragraph, s: &str, props: CharProps) {
 mod tests {
     use super::*;
 
-    fn blocks_eq(a: &Blocks, b: &Blocks) {
-        assert_eq!(a.len(), b.len());
-        for (x, y) in a.iter().zip(b) {
-            assert_eq!(x, y);
-        }
+    fn no_tables(_: u64) -> Result<Table, StoryError> {
+        Err(StoryError::Bad("표 없음".into()))
+    }
+    fn to_delta(b: &Blocks) -> Delta {
+        blocks_to_delta(b, &mut |k, _| k as u64)
     }
 
     #[test]
@@ -202,41 +203,19 @@ mod tests {
         let mut p = Paragraph::with_text("안녕 é😀\n줄바꿈", CharProps::default());
         p.props.align = Some(wordcraft_doc::props::Align::Center);
         let blocks: Blocks = vec![Arc::new(Block::Para(p)), Arc::new(Block::Para(Paragraph::new()))];
-        let d = blocks_to_delta(&blocks);
-        blocks_eq(&delta_to_blocks(&d).unwrap(), &blocks);
-    }
-
-    #[test]
-    fn real_files_round_trip() {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../ui-egui/tests/fixtures");
-        let mut n = 0;
-        for sub in ["tag-jump/order.docx", "tag-jump/jump.docx", "note-jump/note-jump.docx"] {
-            let bytes = std::fs::read(format!("{dir}/{sub}")).unwrap();
-            let doc = wordcraft_docx::read_with_password(&bytes, None).unwrap();
-            blocks_eq(&delta_to_blocks(&blocks_to_delta(&doc.body)).unwrap(), &doc.body);
-            for part in doc.parts.values() {
-                let b = &part.blocks;
-                blocks_eq(&delta_to_blocks(&blocks_to_delta(b)).unwrap(), b);
-                n += 1;
-            }
-        }
-        assert!(n > 0, "부분 스토리가 하나도 없는 시험은 의미가 약하다");
-    }
-
-    #[test]
-    fn diff_then_apply_reproduces_the_edit() {
-        let mk = |t: &str| -> Blocks { vec![Arc::new(Block::Para(Paragraph::with_text(t, CharProps::default())))] };
-        let (a, b) = (mk("안녕 hello"), mk("안녕, 세계 hello!"));
-        let d = diff_blocks(&a, &b);
-        blocks_eq(&apply_to_blocks(&a, &d).unwrap(), &b);
-        // 글자 경계 안쪽을 가리키는 원격 변경은 거절한다.
-        let bad = Delta::new().retain(1, None).delete(1);
-        assert!(apply_to_blocks(&a, &bad).is_err());
+        assert_eq!(delta_to_blocks(&to_delta(&blocks), &mut no_tables).unwrap(), blocks);
     }
 
     #[test]
     fn unterminated_text_is_an_error() {
         let d = Delta::new().insert("abc", None);
-        assert_eq!(delta_to_blocks(&d), Err(StoryError::Unterminated));
+        assert_eq!(delta_to_blocks(&d, &mut no_tables), Err(StoryError::Unterminated));
+    }
+
+    #[test]
+    fn table_ids_in_order() {
+        let t = Arc::new(Block::Table(Table::new(1, 1, 100.0)));
+        let d = to_delta(&vec![t.clone(), Arc::new(Block::Para(Paragraph::new())), t]);
+        assert_eq!(table_ids(&d), vec![0, 1]);
     }
 }

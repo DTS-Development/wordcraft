@@ -1,59 +1,19 @@
-//! word 문서 op: 스토리 글(`TextOp`)과 키 맵(`RegOp`)을 한 enum으로 묶고, 문서 모델 `WordDoc`과
-//! 엔진 `Document` 사이를 잇는다(차분 뽑기·원격 적용).
+//! 엔진 `Document`와 동시 편집 상태(`WordDoc`) 사이의 다리: 처음 상태 만들기, 편집 한 번의 차분 뽑기,
+//! 확정·원격 op 적용.
 //!
-//! 키 규약
-//! - 글: `body`, `part:<id>` (부분 스토리: 머리글·각주·댓글·글상자…)
-//! - 레지스터: `part:<id>` = `{"kind":…,"body":…}`(부분 스토리의 존재와 속성). 없으면 삭제.
+//! 불변식: 상태(`WordDoc`)의 투영 == 엔진 문서. 로컬 편집은 `diff_docs`로 op를 뽑아 상태에도 적용하고,
+//! 원격 op는 `apply_ops`가 상태에 적용한 뒤 바뀐 스토리를 문서에 다시 투영한다.
 
-use std::sync::Arc;
+use craft_collab_ot::core::Doc;
+use craft_collab_ot::reg::RegOp;
+use wordcraft_doc::{Blocks, Document, Part};
 
-use craft_collab_ot::core::{Doc, OtError, Transform};
-use craft_collab_ot::reg::{RegDoc, RegOp};
-use craft_collab_ot::text::{TextDoc, TextOp};
-use serde::{Deserialize, Serialize};
+use crate::state::{Counter, IdGen, WordDoc, WordOp};
+use crate::story::StoryError;
+use crate::tables::{diff_story, project_story, Ctx};
 use serde_json::Value;
-use wordcraft_doc::{Block, Document, Part};
 
-use crate::story::{apply_to_blocks, blocks_to_delta, delta_to_blocks, StoryError};
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum WordOp {
-    Text(TextOp),
-    Reg(RegOp),
-}
-
-impl Transform for WordOp {
-    fn transform(&self, other: &Self, a_first: bool) -> Vec<Self> {
-        match (self, other) {
-            (WordOp::Text(a), WordOp::Text(b)) => a.transform(b, a_first).into_iter().map(WordOp::Text).collect(),
-            (WordOp::Reg(a), WordOp::Reg(b)) => a.transform(b, a_first).into_iter().map(WordOp::Reg).collect(),
-            _ => vec![self.clone()],
-        }
-    }
-}
-
-/// 변환·수렴 시험용 문서 모델(엔진 Document의 평탄 투영).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct WordDoc {
-    pub text: TextDoc,
-    pub reg: RegDoc,
-}
-
-impl Doc for WordDoc {
-    type Op = WordOp;
-    fn apply(&mut self, op: &WordOp) -> Result<(), OtError> {
-        match op {
-            WordOp::Text(t) => self.text.apply(t),
-            WordOp::Reg(r) => self.reg.apply(r),
-        }
-    }
-    fn canon(&self) -> Value {
-        serde_json::json!({ "text": self.text.canon(), "reg": self.reg.canon() })
-    }
-}
-
-fn part_key(id: u32) -> String {
+pub fn part_key(id: u32) -> String {
     format!("part:{id}")
 }
 
@@ -61,174 +21,267 @@ fn part_meta(p: &Part) -> Value {
     serde_json::json!({ "kind": p.kind, "body": p.body })
 }
 
-/// 엔진 문서를 투영한다(저장본을 받아 연 직후의 확정 상태).
-pub fn state_of(doc: &Document) -> WordDoc {
-    let mut w = WordDoc::default();
-    w.text.0.insert("body".into(), blocks_to_delta(&doc.body));
-    for (id, p) in &doc.parts {
-        w.text.0.insert(part_key(*id), blocks_to_delta(&p.blocks));
-        w.reg.0.insert(part_key(*id), part_meta(p));
-    }
-    w
-}
-
-fn same_blocks(a: &[Arc<Block>], b: &[Arc<Block>]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| Arc::ptr_eq(x, y) || x == y)
-}
-
-fn text_op(key: String, before: &[Arc<Block>], after: &[Arc<Block>]) -> Option<WordOp> {
-    if same_blocks(before, after) {
-        return None;
-    }
-    let delta = blocks_to_delta(before).diff(&blocks_to_delta(after));
-    (!delta.is_empty()).then_some(WordOp::Text(TextOp { key, delta }))
-}
-
-/// 편집 한 번 전후의 차이를 op 목록으로 뽑는다. 바뀐 게 없으면 빈 목록.
-pub fn diff_docs(before: &Document, after: &Document) -> Vec<WordOp> {
-    let mut ops = Vec::new();
-    ops.extend(text_op("body".into(), &before.body, &after.body));
-    // 부분 스토리: 생기면 레지스터 먼저, 사라지면 글 먼저(적용 순서가 안전하도록)
+/// 편집 전후의 차이를 op 목록으로 뽑는다(바뀐 게 없으면 빈 목록). `st`는 편집 전 문서의 상태.
+/// 새 표·행·칸 id는 `ids`에서 꺼낸다. 상태와 문서가 어긋나 있으면 오류(호출한 쪽이 다시 열어야 한다).
+pub fn diff_docs(st: &WordDoc, before: &Document, after: &Document, ids: &mut dyn IdGen) -> Result<Vec<WordOp>, String> {
+    let mut ctx = Ctx { st, ids, out: Vec::new() };
+    diff_story(&mut ctx, "body", &before.body, &after.body)?;
     for (id, p) in &after.parts {
+        let key = part_key(*id);
         match before.parts.get(id) {
             None => {
-                ops.push(WordOp::Reg(RegOp::set(part_key(*id), part_meta(p))));
-                ops.extend(text_op(part_key(*id), &[], &p.blocks));
+                ctx.out.push(WordOp::Reg(RegOp::set(key.clone(), part_meta(p))));
+                diff_story(&mut ctx, &key, &[], &p.blocks)?;
             }
             Some(b) => {
                 if part_meta(b) != part_meta(p) {
-                    ops.push(WordOp::Reg(RegOp::set(part_key(*id), part_meta(p))));
+                    ctx.out.push(WordOp::Reg(RegOp::set(key.clone(), part_meta(p))));
                 }
-                ops.extend(text_op(part_key(*id), &b.blocks, &p.blocks));
+                diff_story(&mut ctx, &key, &b.blocks, &p.blocks)?;
             }
         }
     }
     for (id, b) in &before.parts {
         if !after.parts.contains_key(id) {
-            ops.extend(text_op(part_key(*id), &b.blocks, &[]));
-            ops.push(WordOp::Reg(RegOp::del(part_key(*id))));
+            let key = part_key(*id);
+            diff_story(&mut ctx, &key, &b.blocks, &[])?;
+            ctx.out.push(WordOp::Reg(RegOp::del(key)));
         }
     }
-    ops
+    Ok(ctx.out)
 }
 
-/// 원격(또는 확정) op를 엔진 문서에 적용한다. 없어진 부분 스토리에 온 글 op는 무시한다
-/// (동시에 지워졌다는 뜻).
-pub fn apply_op(doc: &mut Document, op: &WordOp) -> Result<(), StoryError> {
-    match op {
-        WordOp::Text(t) => {
-            if t.key == "body" {
-                doc.body = apply_to_blocks(&doc.body, &t.delta)?;
-                return Ok(());
-            }
-            let id = parse_part(&t.key)?;
-            if let Some(p) = doc.parts.get_mut(&id) {
-                p.blocks = apply_to_blocks(&p.blocks, &t.delta)?;
-            }
-            Ok(())
-        }
-        WordOp::Reg(r) => {
-            let id = parse_part(&r.key)?;
-            match &r.value {
-                None => {
-                    doc.parts.remove(&id);
-                }
-                Some(v) => {
-                    let kind = serde_json::from_value(v.get("kind").cloned().unwrap_or(Value::Null))
-                        .map_err(|e| StoryError::Bad(e.to_string()))?;
-                    let body = serde_json::from_value(v.get("body").cloned().unwrap_or(Value::Null))
-                        .map_err(|e| StoryError::Bad(e.to_string()))?;
-                    let p = doc.parts.entry(id).or_default();
-                    p.kind = kind;
-                    p.body = body;
-                }
-            }
-            Ok(())
+/// 문서를 열 때의 확정 상태. 모든 참가자가 같은 파일에서 같은 id를 얻도록 결정적이다(1부터 차례로).
+pub fn state_of(doc: &Document) -> Result<WordDoc, String> {
+    let mut st = WordDoc::default();
+    let empty = Document::default();
+    let ops = diff_docs(&st, &empty, doc, &mut Counter(0))?;
+    for op in &ops {
+        st.apply(op).map_err(|e| e.to_string())?;
+    }
+    Ok(st)
+}
+
+fn reuse(old: &Blocks, new: Blocks) -> Blocks {
+    // 앞뒤로 같은 블록은 옛 Arc를 그대로 쓴다(레이아웃 캐시가 살아 있다).
+    let mut new = new;
+    let n = old.len().min(new.len());
+    let mut pre = 0;
+    while pre < n && *old[pre] == *new[pre] {
+        new[pre] = old[pre].clone();
+        pre += 1;
+    }
+    let mut suf = 0;
+    while suf < n - pre && *old[old.len() - 1 - suf] == *new[new.len() - 1 - suf] {
+        let (o, nw) = (old.len() - 1 - suf, new.len() - 1 - suf);
+        new[nw] = old[o].clone();
+        suf += 1;
+    }
+    new
+}
+
+/// op들을 상태에 적용하고, 문서의 스토리를 상태에 맞게 다시 투영한다(바뀐 블록만 바뀐다).
+pub fn apply_ops(st: &mut WordDoc, doc: &mut Document, ops: &[WordOp]) -> Result<(), StoryError> {
+    for op in ops {
+        st.apply(op).map_err(|e| StoryError::Bad(e.to_string()))?;
+    }
+    sync_document(st, doc)
+}
+
+/// 상태 -> 문서. 부분 스토리는 상태의 `part:<id>` 레지스터가 있는 것만 존재한다.
+pub fn sync_document(st: &WordDoc, doc: &mut Document) -> Result<(), StoryError> {
+    let body = project_story(st, "body")?;
+    if body != doc.body {
+        doc.body = reuse(&doc.body, body);
+    }
+    let want: Vec<u32> = st
+        .reg_map("part:")
+        .keys()
+        .filter_map(|k| k.parse().ok())
+        .collect();
+    doc.parts.retain(|id, _| want.contains(id));
+    for id in want {
+        let key = part_key(id);
+        let meta = st.reg.0.get(&key).cloned().unwrap_or(Value::Null);
+        let blocks = project_story(st, &key)?;
+        let p = doc.parts.entry(id).or_default();
+        p.kind = serde_json::from_value(meta.get("kind").cloned().unwrap_or(Value::Null))
+            .map_err(|e| StoryError::Bad(e.to_string()))?;
+        p.body = serde_json::from_value(meta.get("body").cloned().unwrap_or(Value::Null))
+            .map_err(|e| StoryError::Bad(e.to_string()))?;
+        if blocks != p.blocks {
+            p.blocks = reuse(&p.blocks, blocks);
         }
     }
-}
-
-fn parse_part(key: &str) -> Result<u32, StoryError> {
-    key.strip_prefix("part:")
-        .and_then(|n| n.parse().ok())
-        .ok_or_else(|| StoryError::Bad(format!("모르는 키 {key}")))
-}
-
-/// 저장본에서 연 투영과 문서가 맞는지(왕복 검사용).
-pub fn matches_state(doc: &Document, w: &WordDoc) -> bool {
-    let rebuilt = delta_to_blocks(w.text.0.get("body").unwrap_or(&Default::default()));
-    matches!(rebuilt, Ok(b) if b == doc.body)
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use wordcraft_doc::Block;
     use wordcraft_doc::props::CharProps;
-    use wordcraft_doc::Paragraph;
+    use wordcraft_doc::{Paragraph, Table};
 
-    fn fixture() -> Document {
+    fn fixture(name: &str) -> Document {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../ui-egui/tests/fixtures");
-        let bytes = std::fs::read(format!("{dir}/note-jump/note-jump.docx")).unwrap();
+        let bytes = std::fs::read(format!("{dir}/{name}")).unwrap();
         wordcraft_docx::read_with_password(&bytes, None).unwrap()
     }
 
-    fn edit_body(doc: &mut Document, i: usize, text: &str) {
-        let mut p = Paragraph::with_text(text, CharProps::default());
-        if let Some(Block::Para(old)) = doc.body.get(i).map(|b| &**b) {
-            p.props = old.props.clone();
+    fn para(t: &str) -> Arc<Block> {
+        Arc::new(Block::Para(Paragraph::with_text(t, CharProps::default())))
+    }
+
+    /// 상태를 문서에 투영하면 문서와 같다(처음 열 때의 불변식).
+    fn assert_projects(st: &WordDoc, doc: &Document) {
+        let mut out = Document::default();
+        sync_document(st, &mut out).unwrap();
+        assert_eq!(out.body, doc.body);
+        assert_eq!(out.parts, doc.parts);
+    }
+
+    fn table_doc() -> Document {
+        let mut d = Document::default();
+        let mut t = Table::new(2, 3, 300.0);
+        for (r, row) in t.rows.iter_mut().enumerate() {
+            for (c, cell) in row.cells.iter_mut().enumerate() {
+                cell.blocks = vec![para(&format!("{r}{c} 칸"))];
+            }
         }
-        doc.body[i] = Arc::new(Block::Para(p));
+        d.body = vec![para("표 앞"), Arc::new(Block::Table(t)), para("표 뒤")];
+        d
     }
 
     #[test]
-    fn diff_then_apply_reproduces_documents() {
-        let a = fixture();
+    fn real_files_project_back() {
+        for f in ["tag-jump/order.docx", "tag-jump/jump.docx", "note-jump/note-jump.docx"] {
+            let d = fixture(f);
+            let st = state_of(&d).unwrap();
+            assert_projects(&st, &d);
+        }
+    }
+
+    #[test]
+    fn table_document_projects_back() {
+        let d = table_doc();
+        let st = state_of(&d).unwrap();
+        assert!(st.seqs.keys().any(|k| k.starts_with("rows:")));
+        assert_projects(&st, &d);
+    }
+
+    /// 편집 전후 문서로 차분을 뽑아 상태에 적용했을 때 문서와 상태가 모두 맞는지.
+    fn check_edit(before: &Document, after: &Document) -> Vec<WordOp> {
+        let mut st = state_of(before).unwrap();
+        let mut next = Counter(1_000_000);
+        let ops = diff_docs(&st, before, after, &mut next).unwrap();
+        let mut doc = before.clone();
+        apply_ops(&mut st, &mut doc, &ops).unwrap();
+        assert_eq!(doc.body, after.body, "문서");
+        assert_eq!(doc.parts, after.parts, "부분 스토리");
+        assert_projects(&st, after);
+        // 같은 문서끼리는 변경이 없다.
+        assert!(diff_docs(&st, after, after, &mut next).unwrap().is_empty());
+        ops
+    }
+
+    #[test]
+    fn text_edits_and_parts() {
+        let a = fixture("note-jump/note-jump.docx");
         let mut b = a.clone();
-        edit_body(&mut b, 0, "고친 첫 단락 😀");
-        b.body.push(Arc::new(Block::Para(Paragraph::with_text("끝에 추가", CharProps::default()))));
-        // 부분 스토리 하나는 지우고 하나는 새로 만든다.
+        b.body[0] = para("고친 첫 단락 😀");
+        b.body.push(para("끝에 추가"));
         let first = *a.parts.keys().next().unwrap();
         let removed = b.parts.remove(&first).unwrap();
         b.parts.insert(9000, removed);
-        let ops = diff_docs(&a, &b);
-        assert!(!ops.is_empty());
-        let mut c = a.clone();
-        for op in &ops {
-            apply_op(&mut c, op).unwrap();
-        }
-        assert_eq!(c.body, b.body);
-        assert_eq!(c.parts, b.parts);
-        assert!(diff_docs(&b, &b).is_empty());
+        check_edit(&a, &b);
     }
 
     #[test]
-    fn two_sites_converge_on_different_paragraphs() {
-        let base = fixture();
-        assert!(base.body.len() >= 2, "시험 문서에 단락이 2개 이상 있어야 한다");
+    fn table_cell_text_edit_touches_only_that_cell() {
+        let a = table_doc();
+        let mut b = a.clone();
+        let Block::Table(t) = &**a.body.get(1).unwrap() else { panic!() };
+        let mut t2 = t.clone();
+        t2.rows[1].cells[2].blocks = vec![para("고친 칸")];
+        b.body[1] = Arc::new(Block::Table(t2));
+        let ops = check_edit(&a, &b);
+        assert_eq!(ops.len(), 1, "{ops:?}");
+        assert!(matches!(&ops[0], WordOp::Text(t) if t.key.starts_with("cell:")));
+    }
+
+    #[test]
+    fn table_structure_edits() {
+        let a = table_doc();
+        let Block::Table(t) = &**a.body.get(1).unwrap() else { panic!() };
+        let with = |f: &dyn Fn(&mut Table)| {
+            let mut b = a.clone();
+            let mut t2 = t.clone();
+            f(&mut t2);
+            b.body[1] = Arc::new(Block::Table(t2));
+            b
+        };
+        // 행 삽입(가운데), 행 삭제, 열 삽입(모든 행에 칸 + grid), 속성 변경, 칸 병합 속성.
+        check_edit(&a, &with(&|t| t.rows.insert(1, t.rows[0].clone())));
+        check_edit(&a, &with(&|t| {
+            t.rows.remove(0);
+        }));
+        check_edit(&a, &with(&|t| {
+            for r in &mut t.rows {
+                r.cells.insert(1, wordcraft_doc::Cell::with_text("새 열"));
+            }
+            t.grid.insert(1, 50.0);
+        }));
+        check_edit(&a, &with(&|t| t.rows[0].cells[0].props.span = 2));
+        // 표 통째 삭제와 새 표 삽입.
+        let mut gone = a.clone();
+        gone.body.remove(1);
+        check_edit(&a, &gone);
+        check_edit(&gone, &a);
+    }
+
+    #[test]
+    fn concurrent_structure_and_text_edits_converge() {
+        use craft_collab_ot::core::transform_seq;
+        let base = table_doc();
+        let Block::Table(t) = &**base.body.get(1).unwrap() else { panic!() };
+        // 사이트 A: 칸 글을 고친다. 사이트 B: 그 앞에 행을 넣는다.
         let (mut a, mut b) = (base.clone(), base.clone());
-        edit_body(&mut a, 0, "A가 고침");
-        edit_body(&mut b, 1, "B가 고침");
-        let (oa, ob) = (diff_docs(&base, &a), diff_docs(&base, &b));
-        // 서버 순서: a가 먼저. a쪽은 b의 변환본을, b쪽은 a를 적용한 뒤 b를 변환본으로.
-        let (oa2, ob2) = craft_collab_ot::core::transform_seq(&oa, &ob, true);
-        for op in &ob2 {
-            apply_op(&mut a, op).unwrap();
+        let mut ta = t.clone();
+        ta.rows[1].cells[0].blocks = vec![para("A가 고친 칸")];
+        a.body[1] = Arc::new(Block::Table(ta));
+        let mut tb = t.clone();
+        tb.rows.insert(0, tb.rows[0].clone());
+        b.body[1] = Arc::new(Block::Table(tb));
+        let st0 = state_of(&base).unwrap();
+        let oa = diff_docs(&st0, &base, &a, &mut Counter(1_000)).unwrap();
+        let ob = diff_docs(&st0, &base, &b, &mut Counter(2_000)).unwrap();
+        let (oa2, ob2) = transform_seq(&oa, &ob, true);
+        let (mut sa, mut da) = (st0.clone(), a.clone());
+        let (mut sb, mut db) = (st0.clone(), b.clone());
+        // 사이트 A는 자기 op가 이미 적용된 상태라 상태도 같이 올려 둔다.
+        for op in &oa {
+            sa.apply(op).unwrap();
         }
-        for op in &oa2 {
-            apply_op(&mut b, op).unwrap();
+        for op in &ob {
+            sb.apply(op).unwrap();
         }
-        assert_eq!(a.body, b.body);
-    }
-
-    #[test]
-    fn projection_matches_document() {
-        let d = fixture();
-        assert!(matches_state(&d, &state_of(&d)));
+        apply_ops(&mut sa, &mut da, &ob2).unwrap();
+        apply_ops(&mut sb, &mut db, &oa2).unwrap();
+        assert_eq!(sa.canon(), sb.canon());
+        assert_eq!(da.body, db.body);
+        // 결과: 행이 3개이고 A의 칸 글이 살아 있다.
+        let Block::Table(t) = &*da.body[1] else { panic!() };
+        assert_eq!(t.rows.len(), 3);
+        assert_eq!(t.rows[2].cells[0].blocks, vec![para("A가 고친 칸")]);
     }
 
     #[test]
     fn ops_serialize_as_tagged_json() {
-        let ops = diff_docs(&Document::default(), &fixture());
+        let d = table_doc();
+        let st = WordDoc::default();
+        let ops = diff_docs(&st, &Document::default(), &d, &mut Counter(0)).unwrap();
         let s = serde_json::to_string(&ops).unwrap();
         let back: Vec<WordOp> = serde_json::from_str(&s).unwrap();
         assert_eq!(ops, back);
