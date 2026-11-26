@@ -1,6 +1,7 @@
 //! 동시 편집용 문서 변환. 한 스토리(본문·머리글·각주·칸·글상자)를 평탄한 서식 텍스트 Delta로
 //! 바꾸고 되돌린다. 변환 규칙 자체는 `craft-collab-ot`가 맡는다.
 pub mod ops;
+pub mod sections;
 pub mod state;
 pub mod story;
 pub mod sync;

@@ -1,0 +1,186 @@
+//! 본문 밖의 문서 정보(스타일·번호·주석·변경 추적·설정·속성·출처·사용자 속성)를 키별 레지스터로 동기화한다.
+//!
+//! 키: `sty:<id>`(스타일, `sty:$d`는 문서 기본값), `abs:<id>`·`num:<id>`(번호 정의), `cm:<id>`(주석),
+//! `set:<필드>`·`core:<필드>`(설정·문서 속성, 필드마다 따로), `rv:<8자리 번호>`·`src:`·`cp:`(번호로 늘어놓는 목록).
+//! 같은 키를 동시에 고치면 서버 순서가 뒤인 쪽이 이긴다(키별 LWW). 목록은 번호가 키라서 한가운데 삽입·삭제가
+//! 동시에 일어나면 뒤쪽 항목이 한쪽 값으로 정리된다(수렴은 한다).
+
+use craft_collab_ot::reg::RegOp;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use wordcraft_doc::Document;
+
+use crate::state::{WordDoc, WordOp};
+use crate::story::StoryError;
+
+/// 이 접두사로 시작하는 레지스터 키는 이 모듈 몫이다.
+pub const PREFIXES: [&str; 8] = ["sty:", "abs:", "num:", "cm:", "set:", "core:", "rv:", "src:"];
+const CP: &str = "cp:";
+
+pub fn is_section_key(key: &str) -> bool {
+    key.starts_with(CP) || PREFIXES.iter().any(|p| key.starts_with(p))
+}
+
+fn val<T: Serialize>(v: &T) -> Value {
+    serde_json::to_value(v).unwrap_or(Value::Null)
+}
+
+fn fields(prefix: &str, v: &impl Serialize, out: &mut BTreeMap<String, Value>) {
+    if let Value::Object(m) = val(v) {
+        for (k, x) in m {
+            out.insert(format!("{prefix}{k}"), x);
+        }
+    }
+}
+
+fn listed<T: Serialize>(prefix: &str, items: &[T], out: &mut BTreeMap<String, Value>) {
+    for (i, it) in items.iter().enumerate() {
+        out.insert(format!("{prefix}{i:08}"), val(it));
+    }
+}
+
+/// 문서의 이 영역들을 키 -> 값으로 편다.
+fn maps(doc: &Document) -> BTreeMap<String, Value> {
+    let mut m = BTreeMap::new();
+    m.insert(
+        "sty:$d".into(),
+        json!({ "chr": val(&doc.styles.default_chr), "para": val(&doc.styles.default_para), "present": doc.styles.default_para_present, "latent": val(&doc.styles.latent_styles) }),
+    );
+    for s in &doc.styles.styles {
+        m.insert(format!("sty:{}", s.id), val(s));
+    }
+    for a in &doc.numbering.abstracts {
+        m.insert(format!("abs:{}", a.id), val(a));
+    }
+    for n in &doc.numbering.nums {
+        m.insert(format!("num:{}", n.id), val(n));
+    }
+    for (id, c) in &doc.comments {
+        m.insert(format!("cm:{id}"), val(c));
+    }
+    fields("set:", &doc.settings, &mut m);
+    fields("core:", &doc.core, &mut m);
+    listed("rv:", &doc.revisions, &mut m);
+    listed("src:", &doc.sources, &mut m);
+    listed(CP, &doc.custom_props, &mut m);
+    m
+}
+
+/// 편집 전후의 차이. `full`이면 `before`가 비어 있다고 보고 모두 낸다(처음 상태 만들기).
+pub fn diff(before: &Document, after: &Document, full: bool, out: &mut Vec<WordOp>) {
+    // 바뀐 영역만 펴서 비교한다(편집마다 스타일 전부를 직렬화하지 않는다).
+    let same = !full
+        && before.styles == after.styles
+        && before.numbering == after.numbering
+        && before.comments == after.comments
+        && before.settings == after.settings
+        && before.core == after.core
+        && before.revisions == after.revisions
+        && before.sources == after.sources
+        && before.custom_props == after.custom_props;
+    if same {
+        return;
+    }
+    let old = if full { BTreeMap::new() } else { maps(before) };
+    let new = maps(after);
+    for (k, v) in &new {
+        if old.get(k) != Some(v) {
+            out.push(WordOp::Reg(RegOp::set(k.clone(), v.clone())));
+        }
+    }
+    for k in old.keys() {
+        if !new.contains_key(k) {
+            out.push(WordOp::Reg(RegOp::del(k.clone())));
+        }
+    }
+}
+
+fn parse<T: DeserializeOwned>(v: Value) -> Result<T, StoryError> {
+    serde_json::from_value(v).map_err(|e| StoryError::Bad(e.to_string()))
+}
+
+/// 현재 값(`cur`) 위에 상태의 필드 레지스터를 덮어 새 값을 만든다.
+fn overlay<T: Serialize + DeserializeOwned>(st: &WordDoc, prefix: &str, cur: &T) -> Result<T, StoryError> {
+    let mut m: Map<String, Value> = match val(cur) {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    };
+    for (k, v) in st.reg_map(prefix) {
+        m.insert(k, v);
+    }
+    parse(Value::Object(m))
+}
+
+/// 상태의 항목으로 목록을 다시 만든다. 순서는 키 순서다(참가자마다 같아야 하므로 문서의 옛 순서는 따르지 않는다).
+fn rebuild<T: DeserializeOwned>(st: &WordDoc, prefix: &str, skip: &str) -> Result<Vec<T>, StoryError> {
+    st.reg_map(prefix).into_iter().filter(|(k, _)| k != skip).map(|(_, v)| parse(v)).collect()
+}
+
+/// 같은 항목들인가(순서는 보지 않는다): 순서만 다른 문서를 다시 쓰지 않는다.
+fn same_items<T: PartialEq, K: Ord>(a: &[T], b: &[T], key: impl Fn(&T) -> K) -> bool {
+    let sorted = |v: &[T]| {
+        let mut ix: Vec<usize> = (0..v.len()).collect();
+        ix.sort_by_key(|i| key(&v[*i]));
+        ix
+    };
+    a.len() == b.len() && sorted(a).into_iter().zip(sorted(b)).all(|(i, j)| a[i] == b[j])
+}
+
+fn by_index<T: DeserializeOwned>(st: &WordDoc, prefix: &str) -> Result<Vec<T>, StoryError> {
+    st.reg_map(prefix).into_values().map(parse).collect()
+}
+
+/// 상태 -> 문서(이 영역들만). 바뀌지 않은 영역은 그대로 둔다.
+pub fn project(st: &WordDoc, doc: &mut Document) -> Result<(), StoryError> {
+    let d = st.reg.0.get("sty:$d").cloned();
+    if let Some(d) = d {
+        doc.styles.default_chr = parse(d.get("chr").cloned().unwrap_or(Value::Null))?;
+        doc.styles.default_para = parse(d.get("para").cloned().unwrap_or(Value::Null))?;
+        doc.styles.default_para_present = d.get("present").and_then(Value::as_bool).unwrap_or(false);
+        doc.styles.latent_styles = parse(d.get("latent").cloned().unwrap_or(Value::Null))?;
+    }
+    let styles: Vec<wordcraft_doc::styles::Style> = rebuild(st, "sty:", "$d")?;
+    if !same_items(&styles, &doc.styles.styles, |s| s.id.clone()) {
+        doc.styles.styles = styles;
+    }
+    let abstracts: Vec<wordcraft_doc::numbering::AbstractNum> = rebuild(st, "abs:", "")?;
+    if !same_items(&abstracts, &doc.numbering.abstracts, |a| a.id) {
+        doc.numbering.abstracts = abstracts;
+    }
+    let nums: Vec<wordcraft_doc::numbering::Num> = rebuild(st, "num:", "")?;
+    if !same_items(&nums, &doc.numbering.nums, |n| n.id) {
+        doc.numbering.nums = nums;
+    }
+    let comments: BTreeMap<u32, _> = st
+        .reg_map("cm:")
+        .into_iter()
+        .filter_map(|(k, v)| k.parse().ok().map(|id| (id, v)))
+        .map(|(id, v)| parse(v).map(|c| (id, c)))
+        .collect::<Result<_, _>>()?;
+    if comments != doc.comments {
+        doc.comments = comments;
+    }
+    let settings = overlay(st, "set:", &doc.settings)?;
+    if settings != doc.settings {
+        doc.settings = settings;
+    }
+    let core = overlay(st, "core:", &doc.core)?;
+    if core != doc.core {
+        doc.core = core;
+    }
+    let revisions = by_index(st, "rv:")?;
+    if revisions != doc.revisions {
+        doc.revisions = revisions;
+    }
+    let sources = by_index(st, "src:")?;
+    if sources != doc.sources {
+        doc.sources = sources;
+    }
+    let props = by_index(st, CP)?;
+    if props != doc.custom_props {
+        doc.custom_props = props;
+    }
+    Ok(())
+}

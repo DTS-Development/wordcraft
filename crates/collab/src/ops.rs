@@ -8,6 +8,7 @@ use craft_collab_ot::core::Doc;
 use craft_collab_ot::reg::RegOp;
 use wordcraft_doc::{Blocks, Document, Part};
 
+use crate::sections;
 use crate::state::{Counter, IdGen, WordDoc, WordOp};
 use crate::story::{table_ids, StoryError};
 use crate::tables::{diff_story, project_story, Ctx};
@@ -24,6 +25,11 @@ fn part_meta(p: &Part) -> Value {
 /// 편집 전후의 차이를 op 목록으로 뽑는다(바뀐 게 없으면 빈 목록). `st`는 편집 전 문서의 상태.
 /// 새 표·행·칸 id는 `ids`에서 꺼낸다. 상태와 문서가 어긋나 있으면 오류(호출한 쪽이 다시 열어야 한다).
 pub fn diff_docs(st: &WordDoc, before: &Document, after: &Document, ids: &mut dyn IdGen) -> Result<Vec<WordOp>, String> {
+    diff_docs_with(st, before, after, ids, false)
+}
+
+/// `full`이면 `before`는 비어 있다고 보고 본문 밖 정보도 모두 낸다(처음 상태 만들기).
+fn diff_docs_with(st: &WordDoc, before: &Document, after: &Document, ids: &mut dyn IdGen, full: bool) -> Result<Vec<WordOp>, String> {
     let mut ctx = Ctx { st, ids, out: Vec::new() };
     diff_story(&mut ctx, "body", &before.body, &after.body)?;
     for (id, p) in &after.parts {
@@ -48,6 +54,7 @@ pub fn diff_docs(st: &WordDoc, before: &Document, after: &Document, ids: &mut dy
             ctx.out.push(WordOp::Reg(RegOp::del(key)));
         }
     }
+    sections::diff(before, after, full, &mut ctx.out);
     Ok(ctx.out)
 }
 
@@ -55,7 +62,7 @@ pub fn diff_docs(st: &WordDoc, before: &Document, after: &Document, ids: &mut dy
 pub fn state_of(doc: &Document) -> Result<WordDoc, String> {
     let mut st = WordDoc::default();
     let empty = Document::default();
-    let ops = diff_docs(&st, &empty, doc, &mut Counter(0))?;
+    let ops = diff_docs_with(&st, &empty, doc, &mut Counter(0), true)?;
     for op in &ops {
         st.apply(op).map_err(|e| e.to_string())?;
     }
@@ -85,11 +92,22 @@ pub fn apply_ops(st: &mut WordDoc, doc: &mut Document, ops: &[WordOp]) -> Result
     for op in ops {
         st.apply(op).map_err(|e| StoryError::Bad(e.to_string()))?;
     }
-    sync_document(st, doc)
+    sync_stories(st, doc)?;
+    // 본문 밖 정보는 그 키가 바뀐 때만 다시 투영한다.
+    if ops.iter().any(|op| matches!(op, WordOp::Reg(r) if sections::is_section_key(&r.key))) {
+        sections::project(st, doc)?;
+    }
+    Ok(())
 }
 
-/// 상태 -> 문서. 부분 스토리는 상태의 `part:<id>` 레지스터가 있는 것만 존재한다.
+/// 상태 -> 문서 전체.
 pub fn sync_document(st: &WordDoc, doc: &mut Document) -> Result<(), StoryError> {
+    sync_stories(st, doc)?;
+    sections::project(st, doc)
+}
+
+/// 상태 -> 문서의 스토리들. 부분 스토리는 상태의 `part:<id>` 레지스터가 있는 것만 존재한다.
+fn sync_stories(st: &WordDoc, doc: &mut Document) -> Result<(), StoryError> {
     let body = project_story(st, "body")?;
     if body != doc.body {
         doc.body = reuse(&doc.body, body);
@@ -170,7 +188,7 @@ impl IdGen for Replay<'_> {
 /// [`state_of`]와 같되 id를 `table`([`id_table`])로 바꿔 뽑는다.
 pub fn state_with_ids(doc: &Document, table: &[u64]) -> Result<WordDoc, String> {
     let mut st = WordDoc::default();
-    let ops = diff_docs(&st, &Document::default(), doc, &mut Replay(table, 0))?;
+    let ops = diff_docs_with(&st, &Document::default(), doc, &mut Replay(table, 0), true)?;
     for op in &ops {
         st.apply(op).map_err(|e| e.to_string())?;
     }

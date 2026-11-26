@@ -289,7 +289,44 @@ mod tests {
 
     /// 문서를 무작위로 한 번 고친다(본문 글·표 칸 글·행 삽입/삭제·단락 추가/삭제).
     fn random_edit(r: &mut Rng, doc: &mut Document) {
-        match r.below(14) {
+        match r.below(20) {
+            14 => {
+                let n = doc.styles.styles.len();
+                if n > 0 {
+                    let i = r.below(n);
+                    doc.styles.styles[i].name = format!("이름{}", r.below(4));
+                }
+            }
+            15 => doc.settings.track_changes = !doc.settings.track_changes,
+            16 => {
+                let id = 100 + r.below(5) as u32;
+                if doc.comments.remove(&id).is_none() {
+                    doc.comments.insert(id, wordcraft_doc::Comment { author: format!("저자{}", r.below(3)), part: id, ..Default::default() });
+                }
+            }
+            17 => {
+                if r.below(3) == 0 {
+                    doc.revisions.pop();
+                } else {
+                    doc.revisions.push(wordcraft_doc::Revision::new(wordcraft_doc::RevisionKind::Insert, "x", format!("d{}", r.below(3))));
+                }
+            }
+            18 => doc.core.title = format!("제목{}", r.below(4)),
+            19 => {
+                let n = doc.styles.styles.len();
+                if r.below(2) == 0 || n < 2 {
+                    let mut st = doc.styles.styles[0].clone();
+                    st.id = format!("S{}", r.below(6));
+                    st.name = format!("새{}", r.below(3));
+                    if let Some(old) = doc.styles.styles.iter_mut().find(|x| x.id == st.id) {
+                        *old = st;
+                    } else {
+                        doc.styles.styles.push(st);
+                    }
+                } else {
+                    doc.styles.styles.pop();
+                }
+            }
             0..=2 => edit_para(r, &mut doc.body),
             3..=4 => {
                 let tabs: Vec<usize> = (0..doc.body.len()).filter(|i| matches!(&*doc.body[*i], Block::Table(_))).collect();
@@ -538,6 +575,20 @@ mod tests {
             let mut proj = Document::default();
             sync_document(s.sync.local_state(), &mut proj).unwrap();
             assert_eq!(proj.body, s.doc.body, "seed {seed} site {i} 투영 != 문서");
+            assert_eq!(proj.comments, s.doc.comments, "seed {seed} site {i} 주석 투영");
+            assert_eq!(proj.revisions, s.doc.revisions, "seed {seed} site {i} 변경 추적 투영");
+            assert_eq!(proj.settings, s.doc.settings, "seed {seed} site {i} 설정 투영");
+            assert_eq!(proj.core, s.doc.core, "seed {seed} site {i} 속성 투영");
+            assert_eq!(proj.styles.styles.len(), s.doc.styles.styles.len(), "seed {seed} site {i} 스타일 투영");
+            let by_id = |d: &Document| {
+                let mut v = d.styles.styles.clone();
+                v.sort_by(|a, b| a.id.cmp(&b.id));
+                v
+            };
+            assert_eq!(by_id(&s.doc), by_id(&ss[0].doc), "seed {seed} site {i} 스타일이 다름");
+            assert_eq!(s.doc.comments, ss[0].doc.comments, "seed {seed} site {i} 주석이 다름");
+            assert_eq!(s.doc.revisions, ss[0].doc.revisions, "seed {seed} site {i} 변경 추적이 다름");
+            assert_eq!(s.doc.settings, ss[0].doc.settings, "seed {seed} site {i} 설정이 다름");
         }
     }
 
