@@ -1,0 +1,197 @@
+//! Simultaneous editing at the engine level: sessions in sync mode run real commands (typing,
+//! tables, Undo/Redo), a server in the middle orders and delays the ops, and every document ends up equal.
+
+use std::collections::VecDeque;
+
+use serde_json::{Value, json};
+use wordcraft_collab::{Entry, WordOp, sync_document};
+use wordcraft_doc::Document;
+
+use crate::Session;
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+}
+
+fn site(doc: &Document, i: u64) -> Session {
+    let mut s = Session::new(doc.clone());
+    s.enable_sync(0, 0).unwrap();
+    s.sync.as_mut().unwrap().ids.add_lease(i * 1_000_000, 1_000_000);
+    s
+}
+
+fn start() -> Document {
+    let mut s = Session::new(Document::default());
+    for t in ["first paragraph", "second paragraph"] {
+        s.run("text.insert", &json!({"text": t})).unwrap();
+        s.run("text.newParagraph", &json!({})).unwrap();
+    }
+    s.doc.clone()
+}
+
+const WORDS: [&str; 5] = ["a", "bc", "é", "😀", "xyz"];
+
+fn random_command(r: &mut Rng, s: &mut Session) {
+    let (id, params): (&str, Value) = match r.below(16) {
+        0..=4 => ("text.insert", json!({"text": WORDS[r.below(WORDS.len())]})),
+        5 => ("text.newParagraph", json!({})),
+        6 => ("text.backspace", json!({})),
+        7 => ("caret.left", json!({})),
+        8 => ("caret.right", json!({})),
+        9 => ("caret.docEnd", json!({})),
+        10 => ("caret.docStart", json!({})),
+        11 => ("insert.table", json!({"rows": 2, "cols": 2})),
+        12 => (["table.insertRowBelow", "table.insertColumnRight", "table.deleteRow", "table.deleteColumn"][r.below(4)], json!({})),
+        13 | 14 => ("edit.undo", json!({})),
+        _ => ("edit.redo", json!({})),
+    };
+    // Commands the caret position makes unavailable (a table command outside a table) just fail.
+    let res = s.run(id, &params);
+    if std::env::var("DBG").is_ok() {
+        eprintln!("  {id} {params} -> {}", if res.is_ok() { "ok" } else { "err" });
+    }
+}
+
+fn brief(d: &Document) -> Vec<String> {
+    d.body
+        .iter()
+        .map(|b| match &**b {
+            wordcraft_doc::Block::Para(p) => format!("P{:?}/{:?}", p.text, p.runs.iter().map(|r| r.len).collect::<Vec<_>>()),
+            wordcraft_doc::Block::Table(t) => format!("T{}x{}", t.rows.len(), t.grid.len()),
+        })
+        .collect()
+}
+
+fn check_projection(s: &Session, what: &str) {
+    let mut proj = Document::default();
+    sync_document(s.sync.as_ref().unwrap().local_state(), &mut proj).unwrap();
+    assert!(proj.body == s.doc.body, "{what}: projection != document\n proj {:#?}\n doc  {:#?}", brief(&proj), brief(&s.doc));
+}
+
+fn run(seed: u64, sites: usize, steps: usize) {
+    let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let init = start();
+    let mut ss: Vec<Session> = (0..sites).map(|i| site(&init, i as u64 + 1)).collect();
+    let mut log = 0u64;
+    let mut up: Vec<VecDeque<(u64, Vec<WordOp>)>> = vec![VecDeque::new(); sites];
+    let mut down: Vec<VecDeque<Entry>> = vec![VecDeque::new(); sites];
+    let mut origin: Vec<VecDeque<usize>> = vec![VecDeque::new(); sites];
+    let mut budget = steps;
+    let _ = &mut origin;
+    loop {
+        let mut evs = vec![];
+        for c in 0..sites {
+            if budget > 0 {
+                evs.push((0, c));
+            }
+            if !up[c].is_empty() {
+                evs.push((1, c));
+            }
+            if !down[c].is_empty() {
+                evs.push((2, c));
+            }
+        }
+        if evs.is_empty() {
+            break;
+        }
+        let (k, c) = evs[r.below(evs.len())];
+        match k {
+            0 => {
+                budget -= 1;
+                if std::env::var("DBG").is_ok() {
+                    eprintln!("site {c}:");
+                }
+                let was = brief(&ss[c].doc);
+                random_command(&mut r, &mut ss[c]);
+                check_projection(&ss[c], &format!("seed {seed} site {c} after command (was {was:?})"));
+            }
+            1 => {
+                let (base, ops) = up[c].pop_front().unwrap();
+                log += 1;
+                for (i, q) in down.iter_mut().enumerate() {
+                    q.push_back(Entry { rev: log, base, own: i == c, ops: ops.clone() });
+                }
+            }
+            _ => {
+                let e = down[c].pop_front().unwrap();
+                if std::env::var("DBG").is_ok() {
+                    eprintln!("site {c} receives rev {} own {}", e.rev, e.own);
+                }
+                ss[c].sync_receive(&e).unwrap_or_else(|x| panic!("seed {seed}: {x}"));
+            }
+        }
+        for i in 0..sites {
+            while let Some(b) = ss[i].sync.as_mut().unwrap().next_send() {
+                up[i].push_back((b.base, b.ops));
+            }
+        }
+    }
+    for (i, s) in ss.iter().enumerate() {
+        let sy = s.sync.as_ref().unwrap();
+        assert!(!sy.has_pending(), "seed {seed} site {i}: pending left");
+        assert_eq!(s.doc.body, ss[0].doc.body, "seed {seed} site {i}: body differs");
+        let mut proj = Document::default();
+        sync_document(sy.local_state(), &mut proj).unwrap();
+        if proj.body != s.doc.body {
+            let brief = |d: &Document| d.body.iter().map(|b| match &**b {
+                wordcraft_doc::Block::Para(p) => format!("P{:?}/{:?}/{:?}", p.text, p.runs.iter().map(|r| r.len).collect::<Vec<_>>(), p.props != Default::default()),
+                wordcraft_doc::Block::Table(t) => format!("T{}x{}", t.rows.len(), t.grid.len()),
+            }).collect::<Vec<_>>();
+            panic!("seed {seed} site {i}: projection != document\n proj {:#?}\n doc  {:#?}", brief(&proj), brief(&s.doc));
+        }
+    }
+}
+
+#[test]
+fn engine_sessions_converge_with_commands_and_undo() {
+    let only: Option<u64> = std::env::var("SEED").ok().and_then(|v| v.parse().ok());
+    for seed in 0..200 {
+        if only.is_some_and(|o| o != seed) {
+            continue;
+        }
+        for sites in 2..=3 {
+            run(seed, sites, 40);
+        }
+    }
+}
+
+#[test]
+fn undo_takes_back_only_my_own_edits() {
+    let init = start();
+    let mut a = site(&init, 1);
+    let mut b = site(&init, 2);
+    a.run("caret.docStart", &json!({})).unwrap();
+    a.run("text.insert", &json!({"text": "A:"})).unwrap();
+    b.run("caret.docEnd", &json!({})).unwrap();
+    b.run("text.insert", &json!({"text": ":B"})).unwrap();
+    let ba = a.sync.as_mut().unwrap().next_send().unwrap();
+    let bb = b.sync.as_mut().unwrap().next_send().unwrap();
+    let ea = Entry { rev: 1, base: ba.base, own: false, ops: ba.ops };
+    let eb = Entry { rev: 2, base: bb.base, own: false, ops: bb.ops };
+    a.sync_receive(&Entry { own: true, ..ea.clone() }).unwrap();
+    a.sync_receive(&eb).unwrap();
+    b.sync_receive(&ea).unwrap();
+    b.sync_receive(&Entry { own: true, ..eb }).unwrap();
+    assert_eq!(a.doc.body, b.doc.body);
+    // A undoes: its "A:" goes, B's ":B" stays.
+    assert!(a.run("edit.undo", &json!({})).is_ok());
+    let text = a.doc.plain_text(wordcraft_doc::StoryRef::Body);
+    assert!(!text.contains("A:"), "{text}");
+    assert!(text.contains(":B"), "{text}");
+    // And B gets the same document.
+    let bu = a.sync.as_mut().unwrap().next_send().unwrap();
+    b.sync_receive(&Entry { rev: 3, base: bu.base, own: false, ops: bu.ops }).unwrap();
+    assert_eq!(a.doc.body, b.doc.body);
+    // Redo brings it back.
+    assert!(a.run("edit.redo", &json!({})).is_ok());
+    assert!(a.doc.plain_text(wordcraft_doc::StoryRef::Body).contains("A:"));
+}

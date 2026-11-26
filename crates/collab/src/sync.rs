@@ -9,7 +9,7 @@
 use std::collections::VecDeque;
 
 use craft_collab_ot::client::{Batch, ClientError, Entry, Received, SyncClient};
-use craft_collab_ot::core::{transform_seq, Doc};
+use craft_collab_ot::core::{transform_seq, Doc, Invert};
 use craft_collab_ot::text::TextOp;
 use wordcraft_doc::Document;
 
@@ -118,34 +118,52 @@ impl WordSync {
     }
 
     /// 로컬 편집 한 번(엔진 문서 `before` -> `after`)을 op로 뽑아 쌓는다. 바뀐 게 없으면 아무 일도 없다.
-    pub fn local_edit(&mut self, before: &Document, after: &Document) -> Result<usize, SyncError> {
+    /// 돌려주는 값: 이 편집을 되돌리는 op 열(편집 직후 상태에 적용한다).
+    pub fn local_edit(&mut self, before: &Document, after: &Document) -> Result<Vec<WordOp>, SyncError> {
         self.ids.exhausted = false;
         let ops = diff_docs(&self.local, before, after, &mut self.ids).map_err(SyncError::Diverged)?;
         if self.ids.exhausted {
             return Err(SyncError::IdsExhausted);
         }
+        let mut inverse = Vec::new();
         for op in &ops {
+            inverse.splice(0..0, op.invert(&self.local));
             self.local.apply(op).map_err(|e| SyncError::Diverged(e.to_string()))?;
         }
-        let n = ops.len();
         self.client.local_edit(ops);
-        Ok(n)
+        Ok(inverse)
     }
 
-    /// 서버가 확정한 항목을 받아 원격 변경을 `doc`에 적용한다. 돌려주는 값: 문서가 바뀌었는가.
-    pub fn receive(&mut self, e: &Entry<WordOp>, doc: &mut Document) -> Result<bool, SyncError> {
+    /// 되돌리기·다시 하기: 이미 op 모양인 편집을 로컬 상태와 문서에 적용하고 보낼 묶음에 쌓는다.
+    /// 돌려주는 값: 이 편집을 되돌리는 op 열(다시 하기 쪽으로 쌓는다).
+    pub fn apply_local(&mut self, ops: &[WordOp], doc: &mut Document) -> Result<Vec<WordOp>, SyncError> {
+        let mut inverse = Vec::new();
+        let mut local = self.local.clone();
+        for op in ops {
+            inverse.splice(0..0, op.invert(&local));
+            local.apply(op).map_err(|e| SyncError::Diverged(e.to_string()))?;
+        }
+        sync_document(&local, doc).map_err(|e| SyncError::Diverged(e.to_string()))?;
+        self.local = local;
+        self.client.local_edit(ops.to_vec());
+        Ok(inverse)
+    }
+
+    /// 서버가 확정한 항목을 받아 원격 변경을 `doc`에 적용한다.
+    /// 돌려주는 값: 로컬 상태에 새로 적용된 원격 op들(문서가 바뀐 것; 비면 바뀐 게 없다). 되돌리기 목록이 이걸로 변환된다.
+    pub fn receive(&mut self, e: &Entry<WordOp>, doc: &mut Document) -> Result<Vec<WordOp>, SyncError> {
         let Received { old, confirmed, local, .. } = self.client.receive(e)?;
         if old {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         for op in &confirmed {
             self.confirmed.apply(op).map_err(|x| SyncError::Diverged(x.to_string()))?;
         }
         if local.is_empty() {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         apply_ops(&mut self.local, doc, &local).map_err(|x| SyncError::Diverged(x.to_string()))?;
-        Ok(true)
+        Ok(local)
     }
 
     /// 새 저장본(`rev`)으로 다시 열었다. 버려진 미확정 편집 중 글 op는 새 문서 위에 다시 얹는다
@@ -176,6 +194,18 @@ impl WordSync {
         sync_document(&self.local, new_doc).map_err(|e| SyncError::Diverged(e.to_string()))?;
         self.client.local_edit(applied);
         Ok(lost)
+    }
+}
+
+/// 내 되돌리기(또는 다시 하기) 목록을 남의 변경에 맞춘다. `stack`은 오래된 것부터 최신까지 각 단계의 되돌림 op이고,
+/// 최신 단계는 현재 상태에, 그 아래 단계는 윗 단계를 되돌린 뒤의 상태에 적용되는 모양이다.
+/// 남의 op(`remote`, 현재 상태에 적용되는 모양)를 최신 단계부터 차례로 통과시킨다.
+pub fn rebase_stack<'a>(stack: impl DoubleEndedIterator<Item = &'a mut Vec<WordOp>>, remote: &[WordOp]) {
+    let mut r = remote.to_vec();
+    for inv in stack.rev() {
+        let (inv2, r2) = transform_seq(inv, &r, false);
+        *inv = inv2;
+        r = r2;
     }
 }
 
@@ -597,5 +627,60 @@ mod tests {
         assert_eq!(tables.len(), 2);
         assert_eq!(tables[1].rows[0].cells[0].blocks, vec![para("고침")]);
         assert_eq!(tables[1].rows[1].cells[1].blocks, vec![para("저쪽")]);
+    }
+
+    /// 되돌리기 목록이 있는 사이트(시험용): 편집마다 되돌림 op를 쌓고 남의 변경이 오면 맞춘다.
+    struct Undoer {
+        steps: Vec<Vec<WordOp>>,
+    }
+
+    fn type_at(d: &mut Document, para_i: usize, off: usize, s: &str) {
+        let Block::Para(p) = &*d.body[para_i] else { panic!() };
+        let mut p = p.clone();
+        p.insert_text(off, s, &CharProps::default()).unwrap();
+        d.body[para_i] = Arc::new(Block::Para(p));
+    }
+
+    fn text_of(d: &Document, i: usize) -> String {
+        let Block::Para(p) = &*d.body[i] else { panic!() };
+        p.text.clone()
+    }
+
+    #[test]
+    fn undo_reverts_only_my_own_edits() {
+        let (mut a, mut b) = pair();
+        let mut ua = Undoer { steps: Vec::new() };
+        // A는 첫 단락 앞에, B는 끝 단락 뒤에 쓴다.
+        let before = a.doc.clone();
+        type_at(&mut a.doc, 0, 0, "A:");
+        ua.steps.push(a.sync.local_edit(&before, &a.doc).unwrap());
+        let before = b.doc.clone();
+        let end = text_of(&b.doc, 2).len();
+        type_at(&mut b.doc, 2, end, ":B");
+        b.sync.local_edit(&before, &b.doc).unwrap();
+        // B가 같은 단락 앞에도 쓴다(A의 되돌림 자리가 밀려야 한다).
+        let before = b.doc.clone();
+        type_at(&mut b.doc, 0, 0, "b>");
+        b.sync.local_edit(&before, &b.doc).unwrap();
+        // 서버 순서: A, B(끝), B(앞). 둘 다 모두 받는다.
+        let (ba, bb1) = (a.sync.next_send().unwrap(), b.sync.next_send().unwrap());
+        let ea = Entry { rev: 1, base: ba.base, own: false, ops: ba.ops.clone() };
+        let eb = Entry { rev: 2, base: bb1.base, own: false, ops: bb1.ops.clone() };
+        a.sync.receive(&Entry { own: true, ..ea.clone() }, &mut a.doc).unwrap();
+        let remote = a.sync.receive(&eb, &mut a.doc).unwrap();
+        rebase_stack(ua.steps.iter_mut(), &remote);
+        b.sync.receive(&ea, &mut b.doc).unwrap();
+        b.sync.receive(&Entry { own: true, ..eb.clone() }, &mut b.doc).unwrap();
+        assert_eq!(a.doc.body, b.doc.body);
+        assert_eq!(text_of(&a.doc, 0), "A:b>첫 단락");
+        // A가 되돌리면 "A:"만 사라지고 B의 글은 남는다.
+        let inv = ua.steps.pop().unwrap();
+        a.sync.apply_local(&inv, &mut a.doc).unwrap();
+        assert_eq!(text_of(&a.doc, 0), "b>첫 단락");
+        assert!(text_of(&a.doc, 2).ends_with(":B"));
+        // 그 되돌림이 B에게도 같은 결과로 간다.
+        let bu = a.sync.next_send().unwrap();
+        b.sync.receive(&Entry { rev: 3, base: bu.base, own: false, ops: bu.ops }, &mut b.doc).unwrap();
+        assert_eq!(a.doc.body, b.doc.body);
     }
 }

@@ -309,6 +309,9 @@ struct Undo {
     /// The column block or whole cells the selection was (undoing brings the selection back as
     /// it was).
     column: Option<ColumnBlock>,
+    /// Simultaneous editing: the ops that take this step back (own edits only), kept current against
+    /// what others did since. Empty outside sync mode.
+    inv: Vec<wordcraft_collab::WordOp>,
 }
 
 /// What [`Session::restore`] needs to take commands back exactly: the document, the selection,
@@ -404,6 +407,8 @@ pub struct Session {
     pub sync: Option<wordcraft_collab::WordSync>,
     /// Nesting of `run` (macros and repeat run commands inside commands): only the outermost one reports edits.
     run_depth: u32,
+    /// Undo/Redo already sent its change in sync mode: the command's own diff is skipped.
+    sync_handled: bool,
     redo: Vec<Arc<Undo>>,
     /// Typing is coalesced into one undo step until something else happens.
     typing_open: bool,
@@ -666,6 +671,7 @@ impl Session {
             undo_evicted: 0,
             sync: None,
             run_depth: 0,
+            sync_handled: false,
             redo: Vec::new(),
             typing_open: false,
             join_next: false,
@@ -955,6 +961,7 @@ impl Session {
             sel: self.sel.clone(),
             pending: self.pending.clone(),
             column: self.column.clone(),
+            inv: Vec::new(),
         }));
         if self.history.len() > MAX_UNDO {
             self.history.remove(0);
@@ -965,7 +972,7 @@ impl Session {
     /// Record `doc`/`sel` as their own undo step after the fact and close the typing group, so
     /// Undo right after an automatic change (AutoFormat, AutoCorrect) reverts only that change.
     pub fn push_undo(&mut self, label: &str, doc: Document, sel: Selection) {
-        self.history.push(Arc::new(Undo { label: label.to_string(), doc, sel, pending: self.pending.clone(), column: None }));
+        self.history.push(Arc::new(Undo { label: label.to_string(), doc, sel, pending: self.pending.clone(), column: None, inv: Vec::new() }));
         if self.history.len() > MAX_UNDO {
             self.history.remove(0);
             self.undo_evicted += 1;
@@ -1054,12 +1061,16 @@ impl Session {
             c.add_exceptions(&mut self.prefs.autocorrect);
         }
         let Some(u) = self.history.pop().map(Arc::unwrap_or_clone) else { return false };
+        if self.sync.is_some() {
+            return self.sync_step(u, false);
+        }
         let cur = Undo {
             label: u.label.clone(),
             doc: std::mem::replace(&mut self.doc, u.doc),
             sel: std::mem::replace(&mut self.sel, u.sel),
             pending: std::mem::replace(&mut self.pending, u.pending),
             column: std::mem::replace(&mut self.column, u.column),
+            inv: Vec::new(),
         };
         self.redo.push(Arc::new(cur));
         self.touch();
@@ -1073,16 +1084,68 @@ impl Session {
     pub fn redo(&mut self) -> bool {
         self.typing_open = false;
         let Some(u) = self.redo.pop().map(Arc::unwrap_or_clone) else { return false };
+        if self.sync.is_some() {
+            return self.sync_step(u, true);
+        }
         let cur = Undo {
             label: u.label.clone(),
             doc: std::mem::replace(&mut self.doc, u.doc),
             sel: std::mem::replace(&mut self.sel, u.sel),
             pending: std::mem::replace(&mut self.pending, u.pending),
             column: std::mem::replace(&mut self.column, u.column),
+            inv: Vec::new(),
         };
         self.history.push(Arc::new(cur));
         self.touch();
         true
+    }
+
+    /// Simultaneous editing: Undo/Redo takes back only my own step by applying its inverse ops (others'
+    /// edits stay), sends them like any edit and leaves the opposite step on the other stack.
+    fn sync_step(&mut self, u: Undo, redo: bool) -> bool {
+        let Some(sync) = self.sync.as_mut() else { return false };
+        let sel = std::mem::replace(&mut self.sel, u.sel.clone());
+        let doc_before = self.doc.clone();
+        match sync.apply_local(&u.inv, &mut self.doc) {
+            Ok(inv) => {
+                let cur = Undo { label: u.label, doc: doc_before, sel, pending: self.pending.take(), column: self.column.take(), inv };
+                if redo { self.history.push(Arc::new(cur)) } else { self.redo.push(Arc::new(cur)) }
+                self.sync_handled = true;
+                self.touch();
+                self.clamp_selection();
+                true
+            }
+            Err(e) => {
+                // Give the step back; the document did not change.
+                self.sel = sel;
+                if redo { self.redo.push(Arc::new(u)) } else { self.history.push(Arc::new(u)) }
+                self.status = e.to_string();
+                false
+            }
+        }
+    }
+
+    /// Start simultaneous editing on the open document (`rev` = the saved revision it was opened at,
+    /// `last_seq` = the host's last confirmed sequence number for this client).
+    pub fn enable_sync(&mut self, rev: u64, last_seq: u64) -> Result<(), String> {
+        self.sync = Some(wordcraft_collab::WordSync::open(&self.doc, rev, last_seq)?);
+        Ok(())
+    }
+
+    /// A change the server confirmed arrives (mine or someone else's). Others' edits land in the
+    /// document without an undo step or the dirty flag; my undo and redo lists are carried over them.
+    pub fn sync_receive(&mut self, e: &wordcraft_collab::Entry) -> Result<bool, wordcraft_collab::SyncError> {
+        let Some(sync) = self.sync.as_mut() else { return Ok(false) };
+        let remote = sync.receive(e, &mut self.doc)?;
+        if remote.is_empty() {
+            return Ok(false);
+        }
+        wordcraft_collab::rebase_stack(self.history.iter_mut().map(|u| &mut Arc::make_mut(u).inv), &remote);
+        wordcraft_collab::rebase_stack(self.redo.iter_mut().map(|u| &mut Arc::make_mut(u).inv), &remote);
+        self.rev = self.rev.wrapping_add(1);
+        self.clamp_selection();
+        self.relayout();
+        Ok(true)
     }
     /// Drop history (after open / new).
     pub fn reset_history(&mut self) {
@@ -1189,6 +1252,7 @@ impl Session {
             // Simultaneous editing is host wiring and the shared log, not an edit snapshot.
             sync: _,
             run_depth: _,
+            sync_handled: _,
             history,
             undo_evicted,
             redo,
@@ -1310,6 +1374,9 @@ impl Session {
     }
 
     fn run_inner(&mut self, id: &str, params: &Value) -> Result<Value, CmdError> {
+        if self.run_depth == 1 {
+            self.sync_handled = false;
+        }
         let join = std::mem::take(&mut self.join_next);
         let reg = self.registry.clone();
         let Some(spec) = reg.get(id) else { return Err(CmdError::Unknown(id.to_string())) };
@@ -1422,10 +1489,28 @@ impl Session {
                     // Simultaneous editing: the finished edit becomes ops. One that can't be sent (no
                     // ids left, state out of step) is undone like a failed command, so the document
                     // never drifts from the log.
-                    if self.run_depth == 1
-                        && let (Some(sync), Some((before, sel, hist, redo, typing, evicted, column))) = (self.sync.as_mut(), &before_doc)
-                        && let Err(e) = sync.local_edit(before, &self.doc)
-                    {
+                    let handled = std::mem::take(&mut self.sync_handled);
+                    let steps_before = before_doc.as_ref().map(|b| (b.2.len() as u64) + b.5);
+                    let mut sync_err = None;
+                    if self.run_depth == 1 && !handled && let (Some(sync), Some((before, ..))) = (self.sync.as_mut(), &before_doc) {
+                        match sync.local_edit(before, &self.doc) {
+                            Ok(inv) if !inv.is_empty() => {
+                                // A new undo step owns the inverse; a joined one (typing) takes it in front.
+                                let new_step = Some(self.history.len() as u64 + self.undo_evicted) != steps_before;
+                                if let Some(last) = self.history.last_mut() {
+                                    let last = Arc::make_mut(last);
+                                    if new_step {
+                                        last.inv = inv;
+                                    } else {
+                                        last.inv.splice(0..0, inv);
+                                    }
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(e) => sync_err = Some(e),
+                        }
+                    }
+                    if let (Some(e), Some((before, sel, hist, redo, typing, evicted, column))) = (sync_err, &before_doc) {
                         self.doc = before.clone();
                         self.sel = sel.clone();
                         self.history = hist.clone();

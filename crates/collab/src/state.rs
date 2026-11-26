@@ -9,7 +9,7 @@
 //! - 목록: `rows:<표 id>`(행 id 순서), `cols:<표 id>`(열 id 순서). 칸은 (행 id, 열 id)로 잡으니 표는 항상 직사각형이고
 //!   동시에 열·행을 넣고 지워도 모든 행의 칸 수와 열 너비가 맞는다. 칸 글은 `cell:<행 id>.<열 id>`.
 
-use craft_collab_ot::core::{Doc, OtError, Transform};
+use craft_collab_ot::core::{Doc, Invert, OtError, Transform};
 use craft_collab_ot::reg::{RegDoc, RegOp};
 use craft_collab_ot::seq::{SeqDoc, SeqOp};
 use craft_collab_ot::text::{Delta, TextDoc, TextOp};
@@ -106,6 +106,20 @@ impl WordDoc {
 
     pub fn seq_ids(&self, key: &str) -> Vec<u64> {
         self.seqs.get(key).map(|s| s.0.iter().map(|e| e.0).collect()).unwrap_or_default()
+    }
+}
+
+impl Invert<WordDoc> for WordOp {
+    /// 적용 직전의 상태를 받아 효과를 지우는 op 열(적용 순서의 역순으로 적용한다).
+    fn invert(&self, before: &WordDoc) -> Vec<WordOp> {
+        match self {
+            WordOp::Text(t) => t.invert(&before.text).into_iter().map(WordOp::Text).collect(),
+            WordOp::Reg(r) => r.invert(&before.reg).into_iter().map(WordOp::Reg).collect(),
+            WordOp::Seq(k) => {
+                let base = before.seqs.get(&k.key).cloned().unwrap_or_default();
+                k.op.invert(&base).into_iter().map(|op| WordOp::Seq(KeyedSeq { key: k.key.clone(), op })).collect()
+            }
+        }
     }
 }
 
