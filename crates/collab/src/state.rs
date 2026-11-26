@@ -4,8 +4,10 @@
 //! - 글: `body`, `part:<id>`(부분 스토리), `cell:<칸 id>`(표 칸).
 //! - 레지스터: `part:<id>`(부분 스토리의 종류·속성, 없으면 없는 스토리),
 //!   `t:<표 id>:<이름>`·`r:<행 id>:<이름>`·`c:<칸 id>:<이름>`(속성 하나당 키 하나 = 속성 단위 LWW,
-//!   이름은 JSON 속성 이름, `$grid`·`$ctl`은 열 너비와 콘텐츠 컨트롤 묶음).
-//! - 목록: `rows:<표 id>`(행 id 순서), `cells:<행 id>`(칸 id 순서).
+//!   이름은 JSON 속성 이름, `$ctl`은 콘텐츠 컨트롤 묶음, `$gl`·`$w`는 들쭉날쭉한 표의 그리드 길이·행 덮는 열 수)
+//!   열 너비는 `gw:<열 id>`, 칸은 `c:<행 id>.<열 id>:<이름>`.
+//! - 목록: `rows:<표 id>`(행 id 순서), `cols:<표 id>`(열 id 순서). 칸은 (행 id, 열 id)로 잡으니 표는 항상 직사각형이고
+//!   동시에 열·행을 넣고 지워도 모든 행의 칸 수와 열 너비가 맞는다. 칸 글은 `cell:<행 id>.<열 id>`.
 
 use craft_collab_ot::core::{Doc, OtError, Transform};
 use craft_collab_ot::reg::{RegDoc, RegOp};

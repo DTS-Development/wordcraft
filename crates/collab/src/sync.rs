@@ -245,7 +245,7 @@ mod tests {
 
     /// 문서를 무작위로 한 번 고친다(본문 글·표 칸 글·행 삽입/삭제·단락 추가/삭제).
     fn random_edit(r: &mut Rng, doc: &mut Document) {
-        match r.below(8) {
+        match r.below(14) {
             0..=2 => edit_para(r, &mut doc.body),
             3..=4 => {
                 let tabs: Vec<usize> = (0..doc.body.len()).filter(|i| matches!(&*doc.body[*i], Block::Table(_))).collect();
@@ -269,9 +269,11 @@ mod tests {
                     let mut t = t.clone();
                     if r.below(2) == 0 || t.rows.len() <= 1 {
                         let at = r.below(t.rows.len() + 1);
-                        let mut row = t.rows.first().cloned().unwrap_or_else(|| Table::new(1, 2, 100.0).rows[0].clone());
+                        let mut row = t.rows.first().cloned().unwrap_or_else(|| Table::new(1, t.grid.len().max(1), 100.0).rows[0].clone());
                         for c in row.cells.iter_mut() {
+                            let span = c.props.span;
                             *c = Cell::with_text("새 행");
+                            c.props.span = span.max(1);
                         }
                         t.rows.insert(at, row);
                     } else {
@@ -281,6 +283,93 @@ mod tests {
                     doc.body[ti] = Arc::new(Block::Table(t));
                 }
             }
+            8 | 9 => with_table(r, doc, |r, t| {
+                let n = t.grid.len();
+                if n == 0 {
+                    return;
+                }
+                if r.below(2) == 0 || n <= 1 {
+                    // 열 삽입(모든 행의 같은 열 자리에 칸, 그리드 너비도). 걸친 칸 안이면 그 칸이 넓어진다.
+                    let at = r.below(n + 1);
+                    for row in t.rows.iter_mut() {
+                        let mut start = 0;
+                        let mut idx = row.cells.len();
+                        for (k, c) in row.cells.iter_mut().enumerate() {
+                            let sp = (c.props.span as usize).max(1);
+                            if start >= at {
+                                idx = k;
+                                break;
+                            }
+                            if at < start + sp {
+                                c.props.span = sp as u32 + 1;
+                                idx = usize::MAX;
+                                break;
+                            }
+                            start += sp;
+                        }
+                        if idx != usize::MAX {
+                            let mut c = Cell::with_text("새 열");
+                            c.props.span = 1;
+                            row.cells.insert(idx, c);
+                        }
+                    }
+                    t.grid.insert(at, 40.0 + r.below(50) as f32);
+                } else {
+                    let at = r.below(n);
+                    for row in t.rows.iter_mut() {
+                        let mut start = 0;
+                        for k in 0..row.cells.len() {
+                            let sp = (row.cells[k].props.span as usize).max(1);
+                            if at < start + sp {
+                                if sp > 1 {
+                                    row.cells[k].props.span = sp as u32 - 1;
+                                } else {
+                                    row.cells.remove(k);
+                                }
+                                break;
+                            }
+                            start += sp;
+                        }
+                    }
+                    t.grid.remove(at);
+                }
+            }),
+            10 => {
+                // 새 표 삽입과 다른 표 수정이 한 번에.
+                edit_para_in_first_table(r, doc);
+                let at = r.below(doc.body.len() + 1);
+                doc.body.insert(at, Arc::new(Block::Table(Table::new(1 + r.below(2), 1 + r.below(3), 150.0))));
+            }
+            11 => {
+                // 표 옮기기.
+                let tabs: Vec<usize> = (0..doc.body.len()).filter(|i| matches!(&*doc.body[*i], Block::Table(_))).collect();
+                if let Some(&ti) = tabs.get(r.below(tabs.len().max(1))) {
+                    let b = doc.body.remove(ti);
+                    let at = r.below(doc.body.len() + 1);
+                    doc.body.insert(at, b);
+                }
+            }
+            12 => with_table(r, doc, |r, t| {
+                // 가로 병합: 한 행의 칸 둘을 하나로.
+                if t.rows.is_empty() {
+                    return;
+                }
+                let ri = r.below(t.rows.len());
+                let row = &mut t.rows[ri];
+                if row.cells.len() >= 2 {
+                    let ci = r.below(row.cells.len() - 1);
+                    let span = row.cells[ci].props.span.max(1) + row.cells[ci + 1].props.span.max(1);
+                    row.cells.remove(ci + 1);
+                    row.cells[ci].props.span = span;
+                }
+            }),
+            13 => with_table(r, doc, |r, t| {
+                // 열 너비·칸 속성.
+                if !t.grid.is_empty() {
+                    let i = r.below(t.grid.len());
+                    t.grid[i] = 30.0 + r.below(100) as f32;
+                }
+            }),
             6 => {
                 let at = r.below(doc.body.len() + 1);
                 doc.body.insert(at, para(WORDS[r.below(WORDS.len())]));
@@ -289,6 +378,40 @@ mod tests {
                 let paras: Vec<usize> = (0..doc.body.len()).filter(|i| matches!(&*doc.body[*i], Block::Para(_))).collect();
                 if paras.len() > 1 {
                     doc.body.remove(paras[r.below(paras.len())]);
+                }
+            }
+        }
+    }
+
+    /// 본문의 표 하나를 골라 고친다.
+    fn with_table(r: &mut Rng, doc: &mut Document, f: impl FnOnce(&mut Rng, &mut Table)) {
+        let tabs: Vec<usize> = (0..doc.body.len()).filter(|i| matches!(&*doc.body[*i], Block::Table(_))).collect();
+        if let Some(&ti) = tabs.get(r.below(tabs.len().max(1))) {
+            let Block::Table(t) = &*doc.body[ti] else { return };
+            let mut t = t.clone();
+            f(r, &mut t);
+            doc.body[ti] = Arc::new(Block::Table(t));
+        }
+    }
+
+    fn edit_para_in_first_table(r: &mut Rng, doc: &mut Document) {
+        with_table(r, doc, |r, t| {
+            if let Some(row) = t.rows.first_mut()
+                && let Some(cell) = row.cells.first_mut()
+            {
+                edit_para(r, &mut cell.blocks);
+            }
+        });
+    }
+
+    /// 모든 표가 직사각형이다: 행마다 덮는 열 수가 같고 그리드 너비 수와 맞는다.
+    fn assert_rect(doc: &Document, ctx: &str) {
+        for b in &doc.body {
+            if let Block::Table(t) = &**b {
+                let covers: Vec<usize> = t.rows.iter().map(|r| r.cells.iter().map(|c| (c.props.span as usize).max(1)).sum()).collect();
+                assert!(covers.windows(2).all(|w| w[0] == w[1]), "{ctx}: 행마다 열 수가 다름 {covers:?} grid {:?} spans {:?}", t.grid, t.rows.iter().map(|r| r.cells.iter().map(|c| c.props.span).collect::<Vec<_>>()).collect::<Vec<_>>());
+                if let Some(c) = covers.first() {
+                    assert!(t.grid.is_empty() || t.grid.len() == *c, "{ctx}: 그리드 {:?} != 열 {c} spans {:?}", t.grid, t.rows.iter().map(|r| r.cells.iter().map(|c| c.props.span).collect::<Vec<_>>()).collect::<Vec<_>>());
                 }
             }
         }
@@ -335,6 +458,7 @@ mod tests {
                     budget -= 1;
                     let before = ss[c].doc.clone();
                     random_edit(&mut r, &mut ss[c].doc);
+                    assert_rect(&ss[c].doc, &format!("seed {seed} 생성기 site {c}"));
                     let after = ss[c].doc.clone();
                     ss[c].sync.local_edit(&before, &after).unwrap();
                 }
@@ -350,6 +474,7 @@ mod tests {
                     let own = from == c;
                     let site = &mut ss[c];
                     site.sync.receive(&Entry { rev, base, own, ops }, &mut site.doc).unwrap();
+                    assert_rect(&site.doc, &format!("seed {seed} 받은 뒤 site {c}"));
                 }
             }
             for i in 0..sites {
@@ -364,6 +489,7 @@ mod tests {
             assert_eq!(s.sync.confirmed_state().canon(), first, "seed {seed} site {i} 확정 상태가 다름");
             assert_eq!(s.sync.local_state().canon(), first, "seed {seed} site {i} 로컬 != 확정");
             assert_eq!(s.doc.body, ss[0].doc.body, "seed {seed} site {i} 본문이 다름");
+            assert_rect(&s.doc, &format!("seed {seed} site {i}"));
             // 상태를 투영하면 문서와 같다(불변식).
             let mut proj = Document::default();
             sync_document(s.sync.local_state(), &mut proj).unwrap();
@@ -373,10 +499,103 @@ mod tests {
 
     #[test]
     fn two_to_four_sites_converge_with_real_documents() {
-        for seed in 0..150 {
+        for seed in 0..300 {
             for sites in 2..=4 {
                 run(seed, sites, 30);
             }
         }
+    }
+
+    fn table_of(d: &Document) -> &Table {
+        d.body.iter().find_map(|b| if let Block::Table(t) = &**b { Some(t) } else { None }).unwrap()
+    }
+
+    fn insert_col(d: &mut Document, at: usize, w: f32) {
+        with_table(&mut Rng(1), d, |_, t| {
+            for row in t.rows.iter_mut() {
+                row.cells.insert(at, Cell::with_text("열"));
+            }
+            t.grid.insert(at, w);
+        });
+    }
+
+    fn delete_col(d: &mut Document, at: usize) {
+        with_table(&mut Rng(1), d, |_, t| {
+            for row in t.rows.iter_mut() {
+                row.cells.remove(at);
+            }
+            t.grid.remove(at);
+        });
+    }
+
+    /// 두 사람이 서버를 거쳐 서로의 op를 받는다(둘 다 보낸 뒤).
+    fn exchange(a: &mut Site, b: &mut Site) {
+        let (ba, bb) = (a.sync.next_send().unwrap(), b.sync.next_send().unwrap());
+        let ea = Entry { rev: 1, base: ba.base, own: false, ops: ba.ops.clone() };
+        let eb = Entry { rev: 2, base: bb.base, own: false, ops: bb.ops.clone() };
+        a.sync.receive(&Entry { own: true, ..ea.clone() }, &mut a.doc).unwrap();
+        a.sync.receive(&eb, &mut a.doc).unwrap();
+        b.sync.receive(&ea, &mut b.doc).unwrap();
+        b.sync.receive(&Entry { own: true, ..eb.clone() }, &mut b.doc).unwrap();
+    }
+
+    fn pair() -> (Site, Site) {
+        let init = start_doc();
+        let mk = |i: u64| {
+            let mut sync = WordSync::open(&init, 0, 0).unwrap();
+            sync.ids.add_lease(i * 1_000_000, 1_000_000);
+            Site { sync, doc: init.clone() }
+        };
+        (mk(1), mk(2))
+    }
+
+    #[test]
+    fn concurrent_column_inserts_at_the_same_place_make_two_columns() {
+        let (mut a, mut b) = pair();
+        let (ba, bb) = (a.doc.clone(), b.doc.clone());
+        insert_col(&mut a.doc, 1, 40.0);
+        insert_col(&mut b.doc, 1, 60.0);
+        a.sync.local_edit(&ba, &a.doc).unwrap();
+        b.sync.local_edit(&bb, &b.doc).unwrap();
+        exchange(&mut a, &mut b);
+        assert_eq!(a.doc.body, b.doc.body);
+        let t = table_of(&a.doc);
+        assert_eq!(t.grid.len(), 4);
+        assert!(t.rows.iter().all(|r| r.cells.len() == 4));
+        assert_rect(&a.doc, "열 삽입");
+    }
+
+    #[test]
+    fn column_delete_and_insert_at_once_stay_rectangular() {
+        let (mut a, mut b) = pair();
+        let (ba, bb) = (a.doc.clone(), b.doc.clone());
+        delete_col(&mut a.doc, 0);
+        insert_col(&mut b.doc, 1, 60.0);
+        a.sync.local_edit(&ba, &a.doc).unwrap();
+        b.sync.local_edit(&bb, &b.doc).unwrap();
+        exchange(&mut a, &mut b);
+        assert_eq!(a.doc.body, b.doc.body);
+        let t = table_of(&a.doc);
+        assert_eq!(t.grid.len(), 2);
+        assert!(t.rows.iter().all(|r| r.cells.len() == 2));
+    }
+
+    #[test]
+    fn new_table_and_edit_of_another_pair_by_identity() {
+        let (mut a, mut b) = pair();
+        let (ba, bb) = (a.doc.clone(), b.doc.clone());
+        // A: 앞에 새 표를 넣으면서 기존 표의 칸 글을 고친다.
+        with_table(&mut Rng(1), &mut a.doc, |_, t| t.rows[0].cells[0].blocks = vec![para("고침")]);
+        a.doc.body.insert(0, Arc::new(Block::Table(Table::new(1, 1, 50.0))));
+        // B: 기존 표의 다른 칸을 고친다.
+        with_table(&mut Rng(1), &mut b.doc, |_, t| t.rows[1].cells[1].blocks = vec![para("저쪽")]);
+        a.sync.local_edit(&ba, &a.doc).unwrap();
+        b.sync.local_edit(&bb, &b.doc).unwrap();
+        exchange(&mut a, &mut b);
+        assert_eq!(a.doc.body, b.doc.body);
+        let tables: Vec<&Table> = a.doc.body.iter().filter_map(|x| if let Block::Table(t) = &**x { Some(t) } else { None }).collect();
+        assert_eq!(tables.len(), 2);
+        assert_eq!(tables[1].rows[0].cells[0].blocks, vec![para("고침")]);
+        assert_eq!(tables[1].rows[1].cells[1].blocks, vec![para("저쪽")]);
     }
 }

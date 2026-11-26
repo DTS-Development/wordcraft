@@ -73,12 +73,15 @@ pub fn blocks_to_delta(blocks: &[Arc<Block>], table_id: &mut dyn FnMut(usize, &T
 
 /// 이 스토리 delta의 표 id를 나타나는 순서대로.
 pub fn table_ids(d: &Delta) -> Vec<u64> {
+    // 같은 표 id가 두 번 나오면(두 사람이 같은 표를 동시에 옮겼다) 첫 것만 보인다. 투영과 같은 규칙.
+    let mut seen = std::collections::BTreeSet::new();
     d.ops()
         .iter()
         .filter_map(|op| match op {
             Op::Insert { ins: Insert::Embed(v), .. } => v.get("table").and_then(Value::as_u64),
             _ => None,
         })
+        .filter(|id| seen.insert(*id))
         .collect()
 }
 
@@ -126,6 +129,7 @@ pub fn delta_to_blocks(d: &Delta, table: &mut dyn FnMut(u64) -> Result<Table, St
     let mut out: Blocks = Vec::new();
     let mut cur = Paragraph::new();
     let mut dirty = false;
+    let mut seen = std::collections::BTreeSet::new();
     for op in d.ops() {
         let Op::Insert { ins, attrs } = op else {
             return Err(StoryError::Bad("문서 delta에 삽입이 아닌 op".into()));
@@ -159,6 +163,9 @@ pub fn delta_to_blocks(d: &Delta, table: &mut dyn FnMut(u64) -> Result<Table, St
                     out.push(Arc::new(Block::Para(std::mem::replace(&mut cur, Paragraph::new()))));
                     dirty = false;
                 } else if let Some(t) = v.get("table") {
+                    if t.as_u64().is_some_and(|id| !seen.insert(id)) {
+                        continue;
+                    }
                     // 동시 편집으로 단락 끝이 지워져 글이 표 바로 앞에 남았다: 그 글을 단락으로 닫는다.
                     if dirty {
                         out.push(Arc::new(Block::Para(std::mem::replace(&mut cur, Paragraph::new()))));
