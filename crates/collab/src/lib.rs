@@ -3,8 +3,10 @@
 pub mod ops;
 pub mod state;
 pub mod story;
+pub mod sync;
 pub mod tables;
 
 pub use ops::{apply_ops, diff_docs, state_of, sync_document};
 pub use state::{Counter, IdGen, KeyedSeq, WordDoc, WordOp};
 pub use story::StoryError;
+pub use sync::{IdPool, SyncError, WordSync};

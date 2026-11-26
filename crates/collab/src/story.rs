@@ -17,8 +17,6 @@ use wordcraft_doc::{Block, Blocks, InlineObject, Paragraph, Run, Table};
 
 #[derive(Debug, PartialEq)]
 pub enum StoryError {
-    /// 단락 끝 embed 없이 끝났다.
-    Unterminated,
     /// 이해할 수 없는 embed나 속성.
     Bad(String),
 }
@@ -26,7 +24,6 @@ pub enum StoryError {
 impl std::fmt::Display for StoryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            StoryError::Unterminated => write!(f, "단락 끝이 없는 글"),
             StoryError::Bad(m) => write!(f, "{m}"),
         }
     }
@@ -162,8 +159,10 @@ pub fn delta_to_blocks(d: &Delta, table: &mut dyn FnMut(u64) -> Result<Table, St
                     out.push(Arc::new(Block::Para(std::mem::replace(&mut cur, Paragraph::new()))));
                     dirty = false;
                 } else if let Some(t) = v.get("table") {
+                    // 동시 편집으로 단락 끝이 지워져 글이 표 바로 앞에 남았다: 그 글을 단락으로 닫는다.
                     if dirty {
-                        return Err(StoryError::Bad("단락 중간의 표".into()));
+                        out.push(Arc::new(Block::Para(std::mem::replace(&mut cur, Paragraph::new()))));
+                        dirty = false;
                     }
                     let id = t.as_u64().ok_or_else(|| StoryError::Bad("표 id가 숫자가 아니다".into()))?;
                     out.push(Arc::new(Block::Table(table(id)?)));
@@ -173,8 +172,9 @@ pub fn delta_to_blocks(d: &Delta, table: &mut dyn FnMut(u64) -> Result<Table, St
             }
         }
     }
+    // 스토리 끝에 단락 끝 없이 남은 글도 같은 이유로 단락으로 닫는다.
     if dirty {
-        return Err(StoryError::Unterminated);
+        out.push(Arc::new(Block::Para(cur)));
     }
     Ok(out)
 }
@@ -207,9 +207,12 @@ mod tests {
     }
 
     #[test]
-    fn unterminated_text_is_an_error() {
+    fn text_without_terminator_becomes_a_paragraph() {
+        // 동시 편집이 단락 끝을 지워도 투영은 항상 된다(글은 끝이나 표 앞에서 단락으로 닫힌다).
         let d = Delta::new().insert("abc", None);
-        assert_eq!(delta_to_blocks(&d, &mut no_tables), Err(StoryError::Unterminated));
+        let b = delta_to_blocks(&d, &mut no_tables).unwrap();
+        assert_eq!(b.len(), 1);
+        assert!(matches!(&*b[0], Block::Para(p) if p.text == "abc"));
     }
 
     #[test]

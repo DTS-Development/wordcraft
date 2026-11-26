@@ -1,0 +1,382 @@
+//! 편집기 쪽 동시 편집 상태기계: 공용 `SyncClient`에 word 상태(확정·로컬 투영)와 id 구간을 붙인다.
+//!
+//! 호스트(craft-bridge)와의 순서
+//! - 열기: `WordSync::open(문서, rev, last_seq)`; welcome마다 `welcome_floor`.
+//! - 편집 한 번 뒤: `local_edit(편집 전, 편집 후)` -> `next_send()`로 나갈 묶음을 꺼낸다.
+//! - 확정 항목 도착: `receive(항목, &mut 문서)`가 원격 변경을 문서에 적용한다(undo·dirty는 부르는 쪽이 만들지 않는다).
+//! - reset: 새 저장본으로 `reset(새 문서, rev)`.
+
+use std::collections::VecDeque;
+
+use craft_collab_ot::client::{Batch, ClientError, Entry, Received, SyncClient};
+use craft_collab_ot::core::{transform_seq, Doc};
+use craft_collab_ot::text::TextOp;
+use wordcraft_doc::Document;
+
+use crate::ops::{apply_ops, diff_docs, state_of, sync_document};
+use crate::state::{IdGen, WordDoc, WordOp};
+
+/// 서버가 연결마다 준 id 구간 `[from, from + count)`.
+#[derive(Default, Debug)]
+pub struct IdPool {
+    ranges: VecDeque<(u64, u64)>,
+    /// 구간이 모자라 id를 못 내준 적이 있다(그 편집의 op는 버려야 한다).
+    exhausted: bool,
+}
+
+impl IdPool {
+    pub fn add_lease(&mut self, from: u64, count: u64) {
+        if count > 0 {
+            self.ranges.push_back((from, from + count));
+        }
+    }
+    pub fn available(&self) -> u64 {
+        self.ranges.iter().map(|(a, b)| b - a).sum()
+    }
+}
+
+impl IdGen for IdPool {
+    fn next_id(&mut self) -> u64 {
+        while let Some((a, b)) = self.ranges.front_mut() {
+            if *a < *b {
+                *a += 1;
+                return *a - 1;
+            }
+            self.ranges.pop_front();
+        }
+        self.exhausted = true;
+        0
+    }
+}
+
+#[derive(Debug)]
+pub enum SyncError {
+    Client(ClientError),
+    /// 상태와 문서가 어긋났다. 문서를 다시 열어야 한다.
+    Diverged(String),
+    /// id 구간이 모자라 이 편집을 보내지 못했다. 구간을 더 받은 뒤 다시 시도한다.
+    IdsExhausted,
+}
+impl std::fmt::Display for SyncError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SyncError::Client(e) => write!(f, "{e}"),
+            SyncError::Diverged(m) => write!(f, "상태가 문서와 어긋남: {m}"),
+            SyncError::IdsExhausted => write!(f, "id 구간이 모자람"),
+        }
+    }
+}
+impl std::error::Error for SyncError {}
+impl From<ClientError> for SyncError {
+    fn from(e: ClientError) -> Self {
+        SyncError::Client(e)
+    }
+}
+
+pub struct WordSync {
+    client: SyncClient<WordOp>,
+    /// 서버가 확정한 모델.
+    confirmed: WordDoc,
+    /// 확정 + 내 미확정 편집(엔진 문서의 투영).
+    local: WordDoc,
+    pub ids: IdPool,
+}
+
+impl WordSync {
+    /// 저장본(`rev`)으로 연 문서에서 시작한다. `last_seq`는 welcome.lastSeq.
+    pub fn open(doc: &Document, rev: u64, last_seq: u64) -> Result<Self, String> {
+        let st = state_of(doc)?;
+        Ok(WordSync { client: SyncClient::new(rev, last_seq), confirmed: st.clone(), local: st, ids: IdPool::default() })
+    }
+
+    pub fn rev(&self) -> u64 {
+        self.client.rev()
+    }
+    pub fn safe_rev(&self) -> u64 {
+        self.client.safe_rev()
+    }
+    pub fn has_pending(&self) -> bool {
+        self.client.has_pending()
+    }
+    pub fn welcome_floor(&mut self, floor: u64) {
+        self.client.welcome_floor(floor);
+    }
+    pub fn set_floor(&mut self, floor: u64) {
+        self.client.set_floor(floor);
+    }
+    pub fn next_send(&mut self) -> Option<Batch<WordOp>> {
+        self.client.next_send()
+    }
+    pub fn resend(&self) -> Option<Batch<WordOp>> {
+        self.client.resend()
+    }
+    pub fn local_state(&self) -> &WordDoc {
+        &self.local
+    }
+    pub fn confirmed_state(&self) -> &WordDoc {
+        &self.confirmed
+    }
+
+    /// 로컬 편집 한 번(엔진 문서 `before` -> `after`)을 op로 뽑아 쌓는다. 바뀐 게 없으면 아무 일도 없다.
+    pub fn local_edit(&mut self, before: &Document, after: &Document) -> Result<usize, SyncError> {
+        self.ids.exhausted = false;
+        let ops = diff_docs(&self.local, before, after, &mut self.ids).map_err(SyncError::Diverged)?;
+        if self.ids.exhausted {
+            return Err(SyncError::IdsExhausted);
+        }
+        for op in &ops {
+            self.local.apply(op).map_err(|e| SyncError::Diverged(e.to_string()))?;
+        }
+        let n = ops.len();
+        self.client.local_edit(ops);
+        Ok(n)
+    }
+
+    /// 서버가 확정한 항목을 받아 원격 변경을 `doc`에 적용한다. 돌려주는 값: 문서가 바뀌었는가.
+    pub fn receive(&mut self, e: &Entry<WordOp>, doc: &mut Document) -> Result<bool, SyncError> {
+        let Received { old, confirmed, local, .. } = self.client.receive(e)?;
+        if old {
+            return Ok(false);
+        }
+        for op in &confirmed {
+            self.confirmed.apply(op).map_err(|x| SyncError::Diverged(x.to_string()))?;
+        }
+        if local.is_empty() {
+            return Ok(false);
+        }
+        apply_ops(&mut self.local, doc, &local).map_err(|x| SyncError::Diverged(x.to_string()))?;
+        Ok(true)
+    }
+
+    /// 새 저장본(`rev`)으로 다시 열었다. 버려진 미확정 편집 중 글 op는 새 문서 위에 다시 얹는다
+    /// (옛 확정본 -> 새 저장본의 변경에 대해 변환). 표·키 맵 편집은 id가 달라져 얹지 못하고 개수를 돌려준다.
+    pub fn reset(&mut self, new_doc: &mut Document, rev: u64) -> Result<usize, SyncError> {
+        let old_confirmed = std::mem::take(&mut self.confirmed);
+        let pending = self.client.reset(rev);
+        let mut old_doc = Document::default();
+        sync_document(&old_confirmed, &mut old_doc).map_err(|e| SyncError::Diverged(e.to_string()))?;
+        let theirs = diff_docs(&old_confirmed, &old_doc, new_doc, &mut IdPool::default()).map_err(SyncError::Diverged)?;
+        let st = state_of(new_doc).map_err(SyncError::Diverged)?;
+        self.confirmed = st.clone();
+        self.local = st;
+        let text = |ops: &[WordOp]| -> Vec<WordOp> {
+            ops.iter().filter(|o| matches!(o, WordOp::Text(t) if is_story(&t.key))).cloned().collect()
+        };
+        let (mine, _) = transform_seq(&text(&pending), &text(&theirs), false);
+        let mut lost = pending.len() - text(&pending).len();
+        let mut applied = Vec::new();
+        for op in mine {
+            let ok = matches!(&op, WordOp::Text(TextOp { key, .. }) if self.local.text.0.contains_key(key));
+            if ok && self.local.apply(&op).is_ok() {
+                applied.push(op);
+            } else {
+                lost += 1;
+            }
+        }
+        sync_document(&self.local, new_doc).map_err(|e| SyncError::Diverged(e.to_string()))?;
+        self.client.local_edit(applied);
+        Ok(lost)
+    }
+}
+
+fn is_story(key: &str) -> bool {
+    key == "body" || key.starts_with("part:")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+    use wordcraft_doc::props::CharProps;
+    use wordcraft_doc::{Block, Cell, Paragraph, Table};
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n.max(1) as u64) as usize
+        }
+    }
+
+    const WORDS: [&str; 5] = ["가", "b", "é", "😀", "xy"];
+
+    fn para(t: &str) -> Arc<Block> {
+        Arc::new(Block::Para(Paragraph::with_text(t, CharProps::default())))
+    }
+
+    fn start_doc() -> Document {
+        let mut d = Document::default();
+        let mut t = Table::new(2, 2, 200.0);
+        for row in t.rows.iter_mut() {
+            for cell in row.cells.iter_mut() {
+                cell.blocks = vec![para("칸")];
+            }
+        }
+        d.body = vec![para("첫 단락"), Arc::new(Block::Table(t)), para("끝 단락")];
+        d
+    }
+
+    /// 문단 하나의 글을 무작위로 고친다.
+    fn edit_para(r: &mut Rng, blocks: &mut Vec<Arc<Block>>) {
+        let paras: Vec<usize> = (0..blocks.len()).filter(|i| matches!(&*blocks[*i], Block::Para(_))).collect();
+        if paras.is_empty() {
+            blocks.push(para("새"));
+            return;
+        }
+        let i = paras[r.below(paras.len())];
+        let Block::Para(p) = &*blocks[i] else { return };
+        let mut p = p.clone();
+        let bounds: Vec<usize> = p.text.char_indices().map(|(i, _)| i).chain([p.text.len()]).collect();
+        let off = bounds[r.below(bounds.len())];
+        if r.below(3) == 0 && off < p.text.len() {
+            let end = bounds.iter().copied().find(|b| *b > off).unwrap_or(p.text.len());
+            let _ = p.delete(off, end);
+        } else {
+            let _ = p.insert_text(off, WORDS[r.below(WORDS.len())], &CharProps::default());
+        }
+        blocks[i] = Arc::new(Block::Para(p));
+    }
+
+    /// 문서를 무작위로 한 번 고친다(본문 글·표 칸 글·행 삽입/삭제·단락 추가/삭제).
+    fn random_edit(r: &mut Rng, doc: &mut Document) {
+        match r.below(8) {
+            0..=2 => edit_para(r, &mut doc.body),
+            3..=4 => {
+                let tabs: Vec<usize> = (0..doc.body.len()).filter(|i| matches!(&*doc.body[*i], Block::Table(_))).collect();
+                if let Some(&ti) = tabs.get(r.below(tabs.len().max(1))) {
+                    let Block::Table(t) = &*doc.body[ti] else { return };
+                    let mut t = t.clone();
+                    if !t.rows.is_empty() {
+                        let ri = r.below(t.rows.len());
+                        if !t.rows[ri].cells.is_empty() {
+                            let ci = r.below(t.rows[ri].cells.len());
+                            edit_para(r, &mut t.rows[ri].cells[ci].blocks);
+                        }
+                    }
+                    doc.body[ti] = Arc::new(Block::Table(t));
+                }
+            }
+            5 => {
+                let tabs: Vec<usize> = (0..doc.body.len()).filter(|i| matches!(&*doc.body[*i], Block::Table(_))).collect();
+                if let Some(&ti) = tabs.get(r.below(tabs.len().max(1))) {
+                    let Block::Table(t) = &*doc.body[ti] else { return };
+                    let mut t = t.clone();
+                    if r.below(2) == 0 || t.rows.len() <= 1 {
+                        let at = r.below(t.rows.len() + 1);
+                        let mut row = t.rows.first().cloned().unwrap_or_else(|| Table::new(1, 2, 100.0).rows[0].clone());
+                        for c in row.cells.iter_mut() {
+                            *c = Cell::with_text("새 행");
+                        }
+                        t.rows.insert(at, row);
+                    } else {
+                        let at = r.below(t.rows.len());
+                        t.rows.remove(at);
+                    }
+                    doc.body[ti] = Arc::new(Block::Table(t));
+                }
+            }
+            6 => {
+                let at = r.below(doc.body.len() + 1);
+                doc.body.insert(at, para(WORDS[r.below(WORDS.len())]));
+            }
+            _ => {
+                let paras: Vec<usize> = (0..doc.body.len()).filter(|i| matches!(&*doc.body[*i], Block::Para(_))).collect();
+                if paras.len() > 1 {
+                    doc.body.remove(paras[r.below(paras.len())]);
+                }
+            }
+        }
+    }
+
+    struct Site {
+        sync: WordSync,
+        doc: Document,
+    }
+
+    fn run(seed: u64, sites: usize, steps: usize) {
+        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let init = start_doc();
+        let mut ss: Vec<Site> = (0..sites)
+            .map(|i| {
+                let mut sync = WordSync::open(&init, 0, 0).unwrap();
+                sync.ids.add_lease((i as u64 + 1) * 1_000_000, 1_000_000);
+                Site { sync, doc: init.clone() }
+            })
+            .collect();
+        let mut log: u64 = 0;
+        let mut up: Vec<VecDeque<(u64, Vec<WordOp>, u64)>> = vec![VecDeque::new(); sites];
+        let mut down: Vec<VecDeque<(u64, u64, usize, Vec<WordOp>)>> = vec![VecDeque::new(); sites];
+        let mut budget = steps;
+        loop {
+            let mut evs = vec![];
+            for c in 0..sites {
+                if budget > 0 {
+                    evs.push((0, c));
+                }
+                if !up[c].is_empty() {
+                    evs.push((1, c));
+                }
+                if !down[c].is_empty() {
+                    evs.push((2, c));
+                }
+            }
+            if evs.is_empty() {
+                break;
+            }
+            let (k, c) = evs[r.below(evs.len())];
+            match k {
+                0 => {
+                    budget -= 1;
+                    let before = ss[c].doc.clone();
+                    random_edit(&mut r, &mut ss[c].doc);
+                    let after = ss[c].doc.clone();
+                    ss[c].sync.local_edit(&before, &after).unwrap();
+                }
+                1 => {
+                    let (base, ops, _) = up[c].pop_front().unwrap();
+                    log += 1;
+                    for q in down.iter_mut() {
+                        q.push_back((log, base, c, ops.clone()));
+                    }
+                }
+                _ => {
+                    let (rev, base, from, ops) = down[c].pop_front().unwrap();
+                    let own = from == c;
+                    let site = &mut ss[c];
+                    site.sync.receive(&Entry { rev, base, own, ops }, &mut site.doc).unwrap();
+                }
+            }
+            for i in 0..sites {
+                if let Some(b) = ss[i].sync.next_send() {
+                    up[i].push_back((b.base, b.ops, b.seq));
+                }
+            }
+        }
+        let first = ss[0].sync.confirmed_state().canon();
+        for (i, s) in ss.iter().enumerate() {
+            assert!(!s.sync.has_pending(), "seed {seed} site {i} 미확정이 남음");
+            assert_eq!(s.sync.confirmed_state().canon(), first, "seed {seed} site {i} 확정 상태가 다름");
+            assert_eq!(s.sync.local_state().canon(), first, "seed {seed} site {i} 로컬 != 확정");
+            assert_eq!(s.doc.body, ss[0].doc.body, "seed {seed} site {i} 본문이 다름");
+            // 상태를 투영하면 문서와 같다(불변식).
+            let mut proj = Document::default();
+            sync_document(s.sync.local_state(), &mut proj).unwrap();
+            assert_eq!(proj.body, s.doc.body, "seed {seed} site {i} 투영 != 문서");
+        }
+    }
+
+    #[test]
+    fn two_to_four_sites_converge_with_real_documents() {
+        for seed in 0..150 {
+            for sites in 2..=4 {
+                run(seed, sites, 30);
+            }
+        }
+    }
+}
