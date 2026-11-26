@@ -49,6 +49,10 @@ fn quick_access(ui: &mut Ui, app: &mut WordApp) {
     let ids: Vec<String> = app.session.ribbon.qat().into_iter().map(str::to_string).collect();
     for (index, id) in ids.iter().enumerate() {
         let id = id.as_str();
+        // A command the host's policy turned off has no button.
+        if app.host_refusal(id, &json!({})).is_err() {
+            continue;
+        }
         let tip = match id {
             "edit.undo" => crate::i18n::prefixed("Undo", app.session.undo_label().unwrap_or("")),
             "edit.redo" => tl!("Redo").to_string(),
@@ -542,7 +546,9 @@ pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
                     if zresp.clicked() && !reading {
                         let _ = app.run("ui.dialog", json!({ "name": "zoom" }));
                     }
-                    if small_icon(ui, "plus", tl!("Zoom In")) {
+                    // Zoom buttons and slider the host's policy turned off are not drawn.
+                    let (in_off, slide_off, out_off) = zoom_off(app, reading);
+                    if !in_off && small_icon(ui, "plus", tl!("Zoom In")) {
                         if reading {
                             let _ = app.run("view.readTextSize", json!({"value": (z + 10.0).min(150.0)}));
                         } else {
@@ -553,11 +559,11 @@ pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
                     let mut v = if reading { app.session.view.read_zoom } else { app.canvas.scale / crate::canvas::PX_PER_PT };
                     let slider = egui::Slider::new(&mut v, if reading { 0.75..=1.5 } else { 0.1..=5.0 }).logarithmic(!reading).show_value(false);
                     ui.spacing_mut().slider_width = 110.0;
-                    if ui.add(slider).changed() {
+                    if !slide_off && ui.add(slider).changed() {
                         let command = if reading { "view.readTextSize" } else { "view.zoom" };
                         let _ = app.run(command, json!({"value": (v * 100.0).round()}));
                     }
-                    if small_icon(ui, "minus", tl!("Zoom Out")) {
+                    if !out_off && small_icon(ui, "minus", tl!("Zoom Out")) {
                         if reading {
                             let _ = app.run("view.readTextSize", json!({"value": (z - 10.0).max(75.0)}));
                         } else {
@@ -612,6 +618,18 @@ pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
         });
 }
 
+/// Whether the host's policy turned off the zoom-in button, the slider and the zoom-out button
+/// (reading zoom is one command for all three).
+fn zoom_off(app: &WordApp, reading: bool) -> (bool, bool, bool) {
+    let off = |id: &str| app.host_refusal(id, &json!({"value": 100.0})).is_err();
+    if reading {
+        let r = off("view.readTextSize");
+        (r, r, r)
+    } else {
+        (off("view.zoomIn"), off("view.zoom"), off("view.zoomOut"))
+    }
+}
+
 fn small_icon(ui: &mut Ui, icon: &str, tip: &str) -> bool {
     let t = Tokens::get(ui.ctx());
     let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
@@ -641,7 +659,8 @@ pub fn zoom_overlay(app: &mut WordApp, ctx: &egui::Context) {
                 |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
-                        if small_icon(ui, "minus", tl!("Zoom Out")) {
+                        let (in_off, _, out_off) = zoom_off(app, reading);
+                        if !out_off && small_icon(ui, "minus", tl!("Zoom Out")) {
                             let _ = if reading {
                                 app.run("view.readTextSize", json!({"value": (z - 10.0).max(75.0)}))
                             } else {
@@ -655,7 +674,7 @@ pub fn zoom_overlay(app: &mut WordApp, ctx: &egui::Context) {
                         let slot = text_width(ui.painter(), "000%", &font, track, t.text_dim) + 4.0;
                         let (r, _) = ui.allocate_exact_size(vec2(slot, TypeRung::Caption.line_height()), Sense::hover());
                         paint_text(ui.painter(), pos2(r.max.x - 1.0, r.min.y), Align2::RIGHT_TOP, &label, &font, track, t.text_dim);
-                        if small_icon(ui, "plus", tl!("Zoom In")) {
+                        if !in_off && small_icon(ui, "plus", tl!("Zoom In")) {
                             let _ = if reading {
                                 app.run("view.readTextSize", json!({"value": (z + 10.0).min(150.0)}))
                             } else {

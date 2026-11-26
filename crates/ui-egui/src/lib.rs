@@ -7980,6 +7980,37 @@ mod tests {
         }
     }
 
+    /// What the host's policy turned off is left out of the ribbon and of command search, not
+    /// just refused: a command search hit for `format.bold`.
+    #[test]
+    fn commands_the_policy_turned_off_are_hidden() {
+        use egui_kittest::kittest::Queryable;
+        let shown = |locked: bool, on: bool| {
+            let mut a = app();
+            if locked {
+                a.session.lock_to_host();
+                a.session.set_host_policy(wordcraft_engine::host_policy::HostPolicy::new([
+                    ("para.style".to_string(), on),
+                    ("format.bold".to_string(), on),
+                ]));
+            }
+            a.dialog = Some(dialogs::Dialog::Commands { query: "bold".into(), swallow: false });
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_ui_state(
+                |ui, app: &mut WordApp| {
+                    let ctx = ui.ctx().clone();
+                    app.logic(&ctx);
+                    app.ui(ui);
+                },
+                a,
+            );
+            h.run_steps(6);
+            h.query_by_label_contains("Bold   —").is_some()
+        };
+        assert_eq!(shown(false, false), true, "no lock: as before");
+        assert_eq!(shown(true, true), true, "on by the policy");
+        assert_eq!(shown(true, false), false, "off by the policy: not offered");
+    }
+
     /// With a Drawing Canvas selected, every image of the drop goes into it (#1592).
     #[test]
     fn several_dropped_images_all_join_a_selected_canvas() {

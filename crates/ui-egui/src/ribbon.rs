@@ -972,13 +972,18 @@ fn home(app: &mut WordApp, ui: &mut Ui) {
     group(ui, "Font", Some("format.fontDialog"), app, |ui, app| {
         stack(ui, |ui| {
             crate::widgets::row(ui, |ui| {
+                // The host's policy may turn the font or size box off: it is then not drawn.
+                let font_on = app.host_refusal("format.font", &json!({"name": ""})).is_ok();
+                let size_on = app.host_refusal("format.size", &json!({"size": 11.0})).is_ok();
                 let font = st.get("font").and_then(Value::as_str).unwrap_or("").to_string();
                 let font = app.previews.font_shown(&font);
                 let fams = app.previews.families();
                 let fams = crate::previews::Previews::with_current(fams, &font);
                 let recent: Vec<String> = app.ui.recent_fonts.iter().map(|f| app.previews.font_shown(f)).collect();
                 let prev = app.previews.font_preview_fn();
-                if let Some(f) = crate::widgets::font_combo_with_recent_hint(ui, "font", 150.0, &font, &fams, &recent, Some(&*prev), tl!("Font")) {
+                if font_on
+                    && let Some(f) = crate::widgets::font_combo_with_recent_hint(ui, "font", 150.0, &font, &fams, &recent, Some(&*prev), tl!("Font"))
+                {
                     let _ = if f == crate::widgets::ADD_FONT {
                         app.run("font.add", json!({}))
                     } else if f == crate::widgets::LOAD_SYSTEM_FONTS {
@@ -995,7 +1000,8 @@ fn home(app: &mut WordApp, ui: &mut Ui) {
                     .unwrap_or_default();
                 let sizes: Vec<String> =
                     wordcraft_engine::cmd::format::SIZES.iter().map(|s| if s.fract() == 0.0 { format!("{s:.0}") } else { s.to_string() }).collect();
-                if let Some(v) = crate::widgets::combo_hint(ui, "size", 52.0, &size, &sizes, None, tl!("Font Size"))
+                if size_on
+                    && let Some(v) = crate::widgets::combo_hint(ui, "size", 52.0, &size, &sizes, None, tl!("Font Size"))
                     && let Ok(x) = v.trim().parse::<f64>()
                 {
                     let _ = app.run("format.size", json!({"size": x}));
@@ -1198,9 +1204,12 @@ fn home(app: &mut WordApp, ui: &mut Ui) {
             });
         });
     });
-    group(ui, "Styles", Some("styles.pane"), app, |ui, app| {
-        crate::previews::style_gallery(app, ui, &st);
-    });
+    // The gallery applies styles: with `para.style` off by the host's policy the group is not drawn.
+    if app.host_refusal("para.style", &json!({"style": "Normal"})).is_ok() {
+        group(ui, "Styles", Some("styles.pane"), app, |ui, app| {
+            crate::previews::style_gallery(app, ui, &st);
+        });
+    }
     group(ui, "Editing", None, app, |ui, app| {
         stack(ui, |ui| {
             menu_button(ui, app, "find", Some("Find"), "Find", false, "edit.find", |ui, app| {
