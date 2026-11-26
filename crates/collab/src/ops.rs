@@ -9,7 +9,7 @@ use craft_collab_ot::reg::RegOp;
 use wordcraft_doc::{Blocks, Document, Part};
 
 use crate::state::{Counter, IdGen, WordDoc, WordOp};
-use crate::story::StoryError;
+use crate::story::{table_ids, StoryError};
 use crate::tables::{diff_story, project_story, Ctx};
 use serde_json::Value;
 
@@ -114,6 +114,67 @@ pub fn sync_document(st: &WordDoc, doc: &mut Document) -> Result<(), StoryError>
         }
     }
     Ok(())
+}
+
+/// 저장본을 다시 열어도 표·행·열 id가 그대로이게 하는 id 표. `live`는 저장본의 바탕이 된 확정 상태, `doc`은 그것을
+/// 투영해 저장한 문서. 돌려주는 목록의 `k`번째 값은 `state_of(doc)`가 `k+1`번째로 뽑는 id에 대응하는 `live`의 id다.
+pub fn id_table(live: &WordDoc, doc: &Document) -> Result<Vec<u64>, String> {
+    let fresh = state_of(doc)?;
+    let mut map = std::collections::BTreeMap::new();
+    pair_story(live, &fresh, "body", "body", &mut map);
+    for id in doc.parts.keys() {
+        let key = part_key(*id);
+        pair_story(live, &fresh, &key, &key, &mut map);
+    }
+    let max = map.keys().next_back().copied().unwrap_or(0).max(fresh_max(&fresh));
+    // 짝이 없는 id(상태에 없는 것)는 겹치지 않는 값으로 채운다.
+    Ok((1..=max).map(|k| map.get(&k).copied().unwrap_or((1 << 40) + k)).collect())
+}
+
+fn fresh_max(st: &WordDoc) -> u64 {
+    let seq = st.seqs.iter().flat_map(|(k, s)| {
+        let own = k.split(':').nth(1).and_then(|t| t.parse::<u64>().ok()).unwrap_or(0);
+        s.0.iter().map(|e| e.0).chain(std::iter::once(own))
+    });
+    seq.max().unwrap_or(0)
+}
+
+/// 두 상태에서 같은 자리의 표·행·열을 짝지어 `fresh id -> live id`로 적는다(칸 안의 표는 따라 들어간다).
+fn pair_story(live: &WordDoc, fresh: &WordDoc, lk: &str, fk: &str, map: &mut std::collections::BTreeMap<u64, u64>) {
+    let (lt, ft) = (table_ids(&live.story(lk)), table_ids(&fresh.story(fk)));
+    for (tl, tf) in lt.into_iter().zip(ft) {
+        map.insert(tf, tl);
+        let rows = live.seq_ids(&format!("rows:{tl}")).into_iter().zip(fresh.seq_ids(&format!("rows:{tf}"))).collect::<Vec<_>>();
+        let cols = live.seq_ids(&format!("cols:{tl}")).into_iter().zip(fresh.seq_ids(&format!("cols:{tf}"))).collect::<Vec<_>>();
+        for (l, f) in rows.iter().chain(&cols) {
+            map.insert(*f, *l);
+        }
+        for (rl, rf) in &rows {
+            for (cl, cf) in &cols {
+                pair_story(live, fresh, &format!("cell:{rl}.{cl}"), &format!("cell:{rf}.{cf}"), map);
+            }
+        }
+    }
+}
+
+/// 다시 뽑는 id를 정해 둔 순서로 내주는 `IdGen`.
+struct Replay<'a>(&'a [u64], usize);
+
+impl IdGen for Replay<'_> {
+    fn next_id(&mut self) -> u64 {
+        self.1 += 1;
+        self.0.get(self.1 - 1).copied().unwrap_or((1 << 41) + self.1 as u64)
+    }
+}
+
+/// [`state_of`]와 같되 id를 `table`([`id_table`])로 바꿔 뽑는다.
+pub fn state_with_ids(doc: &Document, table: &[u64]) -> Result<WordDoc, String> {
+    let mut st = WordDoc::default();
+    let ops = diff_docs(&st, &Document::default(), doc, &mut Replay(table, 0))?;
+    for op in &ops {
+        st.apply(op).map_err(|e| e.to_string())?;
+    }
+    Ok(st)
 }
 
 #[cfg(test)]

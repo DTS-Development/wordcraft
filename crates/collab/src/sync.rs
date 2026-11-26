@@ -13,7 +13,7 @@ use craft_collab_ot::core::{transform_seq, Doc, Invert};
 use craft_collab_ot::text::TextOp;
 use wordcraft_doc::Document;
 
-use crate::ops::{apply_ops, diff_docs, state_of, sync_document};
+use crate::ops::{apply_ops, diff_docs, state_of, state_with_ids, sync_document};
 use crate::state::{IdGen, WordDoc, WordOp};
 
 /// 서버가 연결마다 준 id 구간 `[from, from + count)`.
@@ -86,6 +86,12 @@ impl WordSync {
     /// 저장본(`rev`)으로 연 문서에서 시작한다. `last_seq`는 welcome.lastSeq.
     pub fn open(doc: &Document, rev: u64, last_seq: u64) -> Result<Self, String> {
         let st = state_of(doc)?;
+        Ok(WordSync { client: SyncClient::new(rev, last_seq), confirmed: st.clone(), local: st, ids: IdPool::default() })
+    }
+
+    /// [`Self::open`] with the ids of a snapshot's id table ([`crate::id_table`]).
+    pub fn open_with_ids(doc: &Document, rev: u64, last_seq: u64, ids: &[u64]) -> Result<Self, String> {
+        let st = state_with_ids(doc, ids)?;
         Ok(WordSync { client: SyncClient::new(rev, last_seq), confirmed: st.clone(), local: st, ids: IdPool::default() })
     }
 
@@ -168,23 +174,31 @@ impl WordSync {
 
     /// 새 저장본(`rev`)으로 다시 열었다. 버려진 미확정 편집 중 글 op는 새 문서 위에 다시 얹는다
     /// (옛 확정본 -> 새 저장본의 변경에 대해 변환). 표·키 맵 편집은 id가 달라져 얹지 못하고 개수를 돌려준다.
-    pub fn reset(&mut self, new_doc: &mut Document, rev: u64) -> Result<usize, SyncError> {
+    pub fn reset(&mut self, new_doc: &mut Document, rev: u64, table: Option<&[u64]>) -> Result<usize, SyncError> {
         let old_confirmed = std::mem::take(&mut self.confirmed);
         let pending = self.client.reset(rev);
         let mut old_doc = Document::default();
         sync_document(&old_confirmed, &mut old_doc).map_err(|e| SyncError::Diverged(e.to_string()))?;
-        let theirs = diff_docs(&old_confirmed, &old_doc, new_doc, &mut IdPool::default()).map_err(SyncError::Diverged)?;
-        let st = state_of(new_doc).map_err(SyncError::Diverged)?;
+        let theirs = diff_docs(&old_confirmed, &old_doc, new_doc, &mut crate::state::Counter(1 << 45)).map_err(SyncError::Diverged)?;
+        // id 표가 있으면 새 문서의 표·행·열이 지금 쓰는 id를 그대로 갖는다: 모든 미확정 편집을 다시 얹을 수 있다.
+        let st = match table {
+            Some(t) => state_with_ids(new_doc, t),
+            None => state_of(new_doc),
+        }
+        .map_err(SyncError::Diverged)?;
         self.confirmed = st.clone();
         self.local = st;
         let text = |ops: &[WordOp]| -> Vec<WordOp> {
-            ops.iter().filter(|o| matches!(o, WordOp::Text(t) if is_story(&t.key))).cloned().collect()
+            ops.iter().filter(|o| table.is_some() || matches!(o, WordOp::Text(t) if is_story(&t.key))).cloned().collect()
         };
         let (mine, _) = transform_seq(&text(&pending), &text(&theirs), false);
         let mut lost = pending.len() - text(&pending).len();
         let mut applied = Vec::new();
         for op in mine {
-            let ok = matches!(&op, WordOp::Text(TextOp { key, .. }) if self.local.text.0.contains_key(key));
+            let ok = match &op {
+                WordOp::Text(TextOp { key, .. }) => table.is_some() || self.local.text.0.contains_key(key),
+                _ => table.is_some(),
+            };
             if ok && self.local.apply(&op).is_ok() {
                 applied.push(op);
             } else {
@@ -682,5 +696,38 @@ mod tests {
         let bu = a.sync.next_send().unwrap();
         b.sync.receive(&Entry { rev: 3, base: bu.base, own: false, ops: bu.ops }, &mut b.doc).unwrap();
         assert_eq!(a.doc.body, b.doc.body);
+    }
+
+    /// 오래 끊겼다가 새 저장본으로 다시 열 때: id 표가 있으면 표·열 편집까지 모두 다시 얹힌다.
+    #[test]
+    fn reset_keeps_table_edits_when_ids_survive_the_snapshot() {
+        let (mut a, mut b) = pair();
+        // A는 열을 넣고 칸 글을 고쳤지만 서버에 닿지 않았다.
+        let before = a.doc.clone();
+        insert_col(&mut a.doc, 1, 40.0);
+        with_table(&mut Rng(1), &mut a.doc, |_, t| t.rows[1].cells[0].blocks = vec![para("내 칸")]);
+        a.sync.local_edit(&before, &a.doc).unwrap();
+        // B의 글이 확정되어 저장본(rev 1)에 들어갔다.
+        let before = b.doc.clone();
+        type_at(&mut b.doc, 0, 0, "B:");
+        b.sync.local_edit(&before, &b.doc).unwrap();
+        let bb = b.sync.next_send().unwrap();
+        b.sync.receive(&Entry { rev: 1, base: bb.base, own: true, ops: bb.ops }, &mut b.doc).unwrap();
+        let mut snap = start_doc();
+        sync_document(b.sync.confirmed_state(), &mut snap).unwrap();
+        let table = crate::ops::id_table(b.sync.confirmed_state(), &snap).unwrap();
+        // 저장본을 다시 열면 새 문서다(id 정보는 문서에 없다).
+        let mut reopened = snap.clone();
+        let lost = a.sync.reset(&mut reopened, 1, Some(&table)).unwrap();
+        assert_eq!(lost, 0);
+        assert_eq!(text_of(&reopened, 0), "B:첫 단락");
+        let t = table_of(&reopened);
+        assert_eq!(t.grid.len(), 3);
+        assert!(t.rows.iter().all(|r| r.cells.len() == 3));
+        assert_eq!(t.rows[1].cells[0].blocks, vec![para("내 칸")]);
+        // 이어 나가는 묶음이 서버 상태(B 쪽)에도 같은 결과를 낸다.
+        let ba = a.sync.next_send().unwrap();
+        b.sync.receive(&Entry { rev: 2, base: ba.base, own: false, ops: ba.ops }, &mut b.doc).unwrap();
+        assert_eq!(b.doc.body, reopened.body);
     }
 }

@@ -15,6 +15,14 @@ use wordcraft_collab::{Entry, WordOp};
 const LEASE: u64 = 4096;
 const LEASE_LOW: u64 = 1024;
 
+/// What the host said about the saved revision the document is reopened at.
+struct Reset {
+    rev: u64,
+    floor: Option<u64>,
+    /// `meta.ids` of the snapshot: the ids the tables, rows and columns had when it was saved.
+    ids: Option<Vec<u64>>,
+}
+
 #[derive(Default)]
 pub struct HostSync {
     /// Messages from the host not yet handled (the bridge pushes, `pump_sync` pops).
@@ -25,8 +33,8 @@ pub struct HostSync {
     on: bool,
     /// `collab-sync-state` has come for this document: its changes may go out.
     ready: bool,
-    /// A reset state came while the old document was still open: `(rev, floor)` wait for the reload.
-    reset_pending: Option<(u64, Option<u64>)>,
+    /// A reset state came while the old document was still open: it waits for the reload.
+    reset_pending: Option<Reset>,
     /// An id lease was asked for and not answered yet.
     lease_out: bool,
 }
@@ -52,22 +60,24 @@ impl WordApp {
                 hs.on = m.get("sync").and_then(Value::as_bool) == Some(true) || had;
                 if !hs.on {
                     self.session.sync_old = None;
-                } else if let Some((rev, floor)) = hs.reset_pending.take() {
-                    self.start_or_reset_sync(rev, floor);
+                } else if let Some(r) = hs.reset_pending.take() {
+                    self.start_or_reset_sync(r);
                 }
             }
             Some("wordcraft:collab-sync-state") if self.host_sync.on => {
                 let (Some(rev), floor) = (num("rev"), num("floor")) else { return };
+                let ids = m.pointer("/meta/ids").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect::<Vec<_>>());
+                let reset = Reset { rev, floor, ids };
                 if m.get("reset").and_then(Value::as_bool) == Some(true) {
                     if self.session.sync_old.is_some() {
                         // The reload already replaced the document.
-                        self.start_or_reset_sync(rev, floor);
+                        self.start_or_reset_sync(reset);
                     } else {
-                        self.host_sync.reset_pending = Some((rev, floor));
+                        self.host_sync.reset_pending = Some(reset);
                     }
                 } else {
                     if self.session.sync.is_none() {
-                        self.start_or_reset_sync(rev, floor);
+                        self.start_or_reset_sync(reset);
                     } else if let (Some(f), Some(sync)) = (floor, self.session.sync.as_mut()) {
                         sync.welcome_floor(f);
                     }
@@ -87,14 +97,23 @@ impl WordApp {
 
     /// The document is the one at saved revision `rev`: start syncing it, or carry the earlier
     /// sync state (unconfirmed edits) over onto it.
-    fn start_or_reset_sync(&mut self, rev: u64, floor: Option<u64>) {
+    fn start_or_reset_sync(&mut self, r: Reset) {
+        let Reset { rev, floor, ids } = r;
         let result = match self.session.sync_old.take() {
-            Some(old) => self.session.sync_reset(old, rev).map(|lost| {
-                if lost > 0 {
-                    log::warn!("sync reset: {lost} unconfirmed edit(s) could not be kept");
-                }
-            }).map_err(|e| e.to_string()),
-            None => self.session.enable_sync(rev, 0),
+            Some(old) => self
+                .session
+                .sync_reset(old, rev, ids.as_deref())
+                .map(|lost| {
+                    if lost > 0 {
+                        log::warn!("sync reset: {lost} unconfirmed edit(s) could not be kept");
+                        self.status(format!("{lost} edit(s) made while offline could not be kept."));
+                    }
+                })
+                .map_err(|e| e.to_string()),
+            None => match ids.as_deref() {
+                Some(t) => self.session.enable_sync_with_ids(rev, 0, t),
+                None => self.session.enable_sync(rev, 0),
+            },
         };
         match result {
             Ok(()) => {
@@ -131,6 +150,23 @@ impl WordApp {
         self.session.sync = None;
         self.host_sync.ready = false;
         self.status(format!("Simultaneous editing stopped: {why}. Reopen the document."));
+    }
+
+    /// The document as the server has confirmed it, saved, with the `meta` the host stores beside it
+    /// (`collab-meta`). Unconfirmed edits stay out of the file. `None` when the page isn't syncing.
+    pub fn sync_snapshot(&self) -> Option<Result<(String, Vec<u8>, Value), String>> {
+        let sync = self.session.sync.as_ref()?;
+        let mut doc = self.session.doc.clone();
+        let made = (|| {
+            wordcraft_collab::sync_document(sync.confirmed_state(), &mut doc).map_err(|e| e.to_string())?;
+            let ids = wordcraft_collab::id_table(sync.confirmed_state(), &doc)?;
+            let name = self.default_save_name();
+            let password = self.session.password.as_ref().map(wordcraft_engine::Password::as_str);
+            let opts = wordcraft_engine::cmd::file::export_options(&self.session, &json!({}));
+            let bytes = wordcraft_engine::io::save_bytes_with(&name, &doc, password, &opts)?;
+            Ok((name, bytes, json!({ "ids": ids })))
+        })();
+        Some(made)
     }
 
     /// Queue the next change and an id lease request, if due.

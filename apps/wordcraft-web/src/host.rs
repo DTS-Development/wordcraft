@@ -306,7 +306,17 @@ impl Bridge {
                 self.bytes_failed(&id, &purpose_text, READ_ONLY);
                 continue;
             }
-            let file = if is_save {
+            // Syncing: the file holds what the server confirmed (not my unconfirmed edits), and the ids
+            // of its tables go to the host first, as the meta stored with this file.
+            let synced = if is_save { app.sync_snapshot() } else { None };
+            let file = if let Some(made) = synced {
+                made.map(|(name, bytes, meta)| {
+                    if let Some(obj) = serde_json::to_string(&serde_json::json!({ "type": "wordcraft:collab-meta", "meta": meta })).ok().and_then(|s| js_sys::JSON::parse(&s).ok()) {
+                        let _ = self.parent.post_message(&obj, &self.origin);
+                    }
+                    (name, bytes)
+                })
+            } else if is_save {
                 self.capturing.set(true);
                 let saved = app.run("file.save", serde_json::json!({}));
                 self.capturing.set(false);

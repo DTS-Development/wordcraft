@@ -1136,6 +1136,13 @@ impl Session {
         Ok(())
     }
 
+    /// [`Self::enable_sync`] for a document the host reopened from a snapshot, with the ids the
+    /// snapshot's tables had ([`wordcraft_collab::id_table`]).
+    pub fn enable_sync_with_ids(&mut self, rev: u64, last_seq: u64, ids: &[u64]) -> Result<(), String> {
+        self.sync = Some(wordcraft_collab::WordSync::open_with_ids(&self.doc, rev, last_seq, ids)?);
+        Ok(())
+    }
+
     /// A change the server confirmed arrives (mine or someone else's). Others' edits land in the
     /// document without an undo step or the dirty flag; my undo and redo lists are carried over them.
     pub fn sync_receive(&mut self, e: &wordcraft_collab::Entry) -> Result<bool, wordcraft_collab::SyncError> {
@@ -1153,8 +1160,8 @@ impl Session {
     }
     /// The host reloaded the document at a new saved revision `rev`: the earlier sync state moves
     /// onto it, its unconfirmed text edits laid over the new document. Returns how many edits could not be.
-    pub fn sync_reset(&mut self, mut old: wordcraft_collab::WordSync, rev: u64) -> Result<usize, wordcraft_collab::SyncError> {
-        let lost = old.reset(&mut self.doc, rev)?;
+    pub fn sync_reset(&mut self, mut old: wordcraft_collab::WordSync, rev: u64, table: Option<&[u64]>) -> Result<usize, wordcraft_collab::SyncError> {
+        let lost = old.reset(&mut self.doc, rev, table)?;
         self.sync = Some(old);
         self.sync_old = None;
         self.rev = self.rev.wrapping_add(1);

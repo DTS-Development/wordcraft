@@ -6,7 +6,7 @@ pub mod story;
 pub mod sync;
 pub mod tables;
 
-pub use ops::{apply_ops, diff_docs, state_of, sync_document};
+pub use ops::{apply_ops, diff_docs, id_table, state_of, state_with_ids, sync_document};
 pub use state::{Counter, IdGen, KeyedSeq, WordDoc, WordOp};
 pub use story::StoryError;
 pub use sync::{rebase_stack, IdPool, SyncError, WordSync};
