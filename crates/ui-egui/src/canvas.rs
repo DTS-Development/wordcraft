@@ -1457,7 +1457,8 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
         // The other people of a shared document: their selections and carets (draw-only).
         if !app.remote_cursors.is_empty() {
             let hint = app.session.page_hint;
-            crate::remote_cursors::paint(&painter, visible_clip, &app.remote_cursors, &app.session.doc, &layout, hint, &rects, |pi, pr| {
+            let rev = app.session.rev();
+            crate::remote_cursors::paint(&painter, visible_clip, &app.remote_cursors, &app.session.doc, rev, &layout, &mut app.remote_figures, hint, &rects, |pi, pr| {
                 layout.pages.get(pi).map_or(geo.scale, |page| page_screen_scale(pr, page, geo.scale))
             });
         }

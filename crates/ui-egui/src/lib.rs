@@ -142,6 +142,7 @@ pub struct Services {
     pub on_dirty: Option<Box<dyn Fn(bool)>>,
     /// Web: told the document's revision after each pass in which the document has unsaved changes
     /// (never for a view-only one). `dirty` only flips, so this is how the parent sees that editing goes on.
+    /// Told on every pass in which the revision moved: the parent coalesces them, this side doesn't wait.
     pub on_edited: Option<Box<dyn Fn(u64)>>,
     /// Web, document opened with `cursors`: told where this editor's caret and selection are (the
     /// `pos` of `collab-cursor`, [`remote_cursors::pos_json`]) when it changes, and `None` when the
@@ -691,6 +692,8 @@ pub struct WordApp {
     host_view_next_keep: bool,
     /// Where the other people of a shared document are (the parent's `collab-cursors`); empty otherwise.
     pub remote_cursors: Vec<remote_cursors::RemoteCursor>,
+    /// Their drawn figures, made again only when the document, layout or list changes.
+    pub(crate) remote_figures: remote_cursors::FigureCache,
     /// The selection last handed to [`Services::on_cursor`] (`None`: none, or cleared).
     cursor_sent: Option<wordcraft_engine::Selection>,
     /// The file dialog the host is showing, and what its answer is for ([`file_dialogs`]).
@@ -801,6 +804,7 @@ impl WordApp {
             host_opened: false,
             host_view_next_keep: false,
             remote_cursors: Vec::new(),
+            remote_figures: Default::default(),
             cursor_sent: None,
             change_picture_target: None,
             recipient_list_pending: false,

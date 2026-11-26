@@ -9,6 +9,7 @@
 
 use egui::{Align2, Color32, CornerRadius, Painter, Pos2, Rect, Stroke, pos2, vec2};
 use serde_json::Value;
+use std::sync::Arc;
 use wordcraft_doc::{Document, Pos, StoryRef};
 use wordcraft_layout::DocLayout;
 
@@ -93,6 +94,32 @@ pub fn figure(doc: &Document, layout: &DocLayout, c: &RemoteCursor, page_hint: u
     Some(Figure { rects, caret: (caret.page, caret.x, caret.top, caret.height.max(4.0)) })
 }
 
+/// The figures of the others' places, kept until the document, its layout or the list changes: a
+/// long selection walks every paragraph it covers, which isn't done again each frame.
+#[derive(Default)]
+pub struct FigureCache {
+    /// What the figures were made from: the revision, the page hint, the layout (kept, so its
+    /// address can't be reused by another) and the list.
+    made_from: Option<(u64, usize, Arc<DocLayout>)>,
+    cursors: Vec<RemoteCursor>,
+    figures: Vec<Option<Figure>>,
+    /// How many times the figures were made (for tests).
+    pub builds: usize,
+}
+
+impl FigureCache {
+    fn get(&mut self, rev: u64, page_hint: usize, doc: &Document, layout: &Arc<DocLayout>, all: &[RemoteCursor]) -> &[Option<Figure>] {
+        let same = self.cursors == all && self.made_from.as_ref().is_some_and(|(r, h, l)| *r == rev && *h == page_hint && Arc::ptr_eq(l, layout));
+        if !same {
+            self.figures = all.iter().map(|c| figure(doc, layout, c, page_hint)).collect();
+            self.cursors = all.to_vec();
+            self.made_from = Some((rev, page_hint, layout.clone()));
+            self.builds += 1;
+        }
+        &self.figures
+    }
+}
+
 fn color(c: &RemoteCursor, alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.color[0], c.color[1], c.color[2], alpha)
 }
@@ -129,15 +156,18 @@ pub fn paint(
     clip: Rect,
     all: &[RemoteCursor],
     doc: &Document,
-    layout: &DocLayout,
+    rev: u64,
+    layout: &Arc<DocLayout>,
+    cache: &mut FigureCache,
     page_hint: usize,
     pages: &[Rect],
     scale_of: impl Fn(usize, Rect) -> f32,
 ) {
     // Tags on one spot stack: counted by (page, x, y) of the caret in whole screen pixels.
     let mut stacked: Vec<((usize, i32, i32), usize)> = vec![];
-    for c in all {
-        let Some(f) = figure(doc, layout, c, page_hint) else { continue };
+    let figures = cache.get(rev, page_hint, doc, layout, all);
+    for (c, f) in all.iter().zip(figures) {
+        let Some(f) = f else { continue };
         for (pi, r) in &f.rects {
             let Some(pr) = pages.get(*pi) else { continue };
             let s = scale_of(*pi, *pr);
@@ -242,6 +272,27 @@ mod tests {
         // What goes out reads back in.
         let back: Pos = serde_json::from_value(pos_json(&p, &p)["head"].clone()).unwrap();
         assert_eq!(back, p);
+    }
+
+    #[test]
+    fn figures_are_made_again_only_when_something_changed() {
+        let mut session = wordcraft_engine::Session::new(Document::new());
+        session.run("text.insert", &json!({"text": "hello world"})).unwrap();
+        let at = |off| Pos::new(StoryRef::Body, Path(vec![0]), off);
+        let all = vec![cursor(at(1), at(5))];
+        let mut cache = FigureCache::default();
+        let layout = session.layout();
+        for _ in 0..3 {
+            assert!(cache.get(session.rev(), 0, &session.doc, &layout, &all)[0].is_some());
+        }
+        assert_eq!(cache.builds, 1);
+        let moved = vec![cursor(at(1), at(6))];
+        cache.get(session.rev(), 0, &session.doc, &layout, &moved);
+        assert_eq!(cache.builds, 2, "a new list");
+        session.run("text.insert", &json!({"text": "!"})).unwrap();
+        let layout = session.layout();
+        cache.get(session.rev(), 0, &session.doc, &layout, &moved);
+        assert_eq!(cache.builds, 3, "an edit");
     }
 
     #[test]

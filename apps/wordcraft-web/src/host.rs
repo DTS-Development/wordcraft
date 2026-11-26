@@ -12,7 +12,7 @@
 //!   file WordCraft would otherwise download: Save and Save As (a .docx document) and Export
 //!   (such as PDF). The parent stores it and reports failures itself.
 //! - `wordcraft:dirty` (to the parent): `{ dirty }` whenever unsaved changes appear or go away.
-//! - `wordcraft:edited` (to the parent): `{ rev }` after a pass in which the document has unsaved changes and its revision moved; only for a document opened with `live: true`, never for a view-only one. `dirty` only flips, so this is how the parent sees that editing goes on.
+//! - `wordcraft:edited` (to the parent): `{ rev }` after a pass in which the document has unsaved changes and its revision moved; only for a document opened with `live: true`, never for a view-only one. `dirty` only flips, so this is how the parent sees that editing goes on. Sent on every such pass (this side doesn't hold it back); the parent coalesces them.
 //! - `wordcraft:failed` (to the parent): `{ error }` when the app couldn't start.
 //! - `wordcraft:insert-table` (from the parent): `{ id, rows }`, rows an array of arrays of
 //!   strings. It inserts a table with those cell texts at the caret, as one undo step.
