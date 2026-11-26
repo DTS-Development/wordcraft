@@ -36,6 +36,7 @@
 //!   For `"save"` the document counts as saved, as with File › Save (no `wordcraft:save` goes out);
 //!   `"check"` and `"preview"` change nothing in the app.
 //! - `wordcraft:collab-cursor` (to the parent), only for a document opened with `cursors: true`: `{ region: "doc", pos: { anchor, head } }` (the caret and selection as the engine's `Pos`, `{story, path, off}`; a caret has anchor == head) when they change, `{ region: null }` when a new document replaces the open one. Not sent while an IME composition runs. `wordcraft:collab-cursors` (from the parent): `{ cursors: [{ conn, user, name, color, role, region, pos? }] }`, the other people's places, drawn as a shaded selection and a caret with a name tag; only entries in the body are drawn (a place in a header, footer, note or text box is skipped).
+//! - `wordcraft:open` also takes `sync` (simultaneous editing, see `host_sync` in the UI crate): `wordcraft:collab-sync-state`, `wordcraft:collab-apply` and `wordcraft:collab-ids` come from the parent; `wordcraft:collab-changed` (`{ seq, region: "doc", payloadKind: "ops", data: { v: 1, ops }, baseRev }`) and `wordcraft:collab-id-lease` (`{ n }`) go to it.
 //! - `wordcraft:open` also takes `live` (send `edited`, default false) and `keepView` (the document replaces the open one in place: its scroll, caret and zoom are put back on the new one as far as it has the places, default false).
 //! - `wordcraft:open` also takes `readOnly` (no edits, no dirty or save events, default false), `chrome` (false hides the ribbon, status bar and rulers, default true) and `zoomControls` (a floating zoom control while chrome is hidden, default false). They apply to that document only; a failed open restores the previous values. A save or table export of a read-only document fails with reason `read-only`.
 //! - `wordcraft:bytes-failed` (to the parent): `{ id, purpose, reason }`; `reason` is `not-ready`
@@ -69,7 +70,7 @@ use wordcraft_ui_egui::{HostPolicySlot, Inbox, Services, WordApp, queue_host_fil
 
 /// The open options this app understands, sent with `ready` so the parent can tell an older
 /// build (which would open a `readOnly` document editable) from this one.
-const OPEN_OPTIONS: [&str; 6] = ["readOnly", "chrome", "zoomControls", "live", "keepView", "cursors"];
+const OPEN_OPTIONS: [&str; 7] = ["readOnly", "chrome", "zoomControls", "live", "keepView", "cursors", "sync"];
 
 /// The reason (`bytes-failed`) and error (`table-failed`) for a request a view-only document refuses.
 const READ_ONLY: &str = "read-only";
@@ -152,6 +153,8 @@ pub struct Bridge {
     placed: Rc<Cell<bool>>,
     /// The latest `collab-cursors` message (or an empty list on open) not yet handed to the app.
     cursors_in: Rc<RefCell<Option<serde_json::Value>>>,
+    /// Simultaneous editing messages from the parent, in arrival order, not yet handed to the app.
+    sync_in: Rc<RefCell<Vec<serde_json::Value>>>,
     /// Tables from the parent not yet inserted.
     tables: Rc<RefCell<Vec<TableRequest>>>,
     /// Places from the parent not yet shown.
@@ -189,6 +192,7 @@ impl Bridge {
             cursors: Rc::default(),
             placed: Rc::default(),
             cursors_in: Rc::default(),
+            sync_in: Rc::default(),
             tables: Rc::default(),
             gotos: Rc::default(),
             byte_requests: Rc::default(),
@@ -462,6 +466,24 @@ impl Bridge {
         }
     }
 
+    /// Before each pass: the host's simultaneous editing messages go to the app.
+    pub fn deliver_sync(&self, app: &mut WordApp) {
+        let mut inbox = self.sync_in.borrow_mut();
+        if !inbox.is_empty() {
+            app.host_sync.inbox.extend(inbox.drain(..));
+        }
+    }
+
+    /// After each pass: what the app queued for the host (changes, id lease requests) goes out.
+    pub fn flush_sync(&self, app: &mut WordApp) {
+        for m in std::mem::take(&mut app.host_sync.outbox) {
+            let Some(obj) = serde_json::to_string(&m).ok().and_then(|s| js_sys::JSON::parse(&s).ok()) else { continue };
+            if self.parent.post_message(&obj, &self.origin).is_err() {
+                log::warn!("sync message could not be sent");
+            }
+        }
+    }
+
     fn post_save(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
         if self.capturing.get() {
             let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
@@ -487,6 +509,7 @@ impl Bridge {
         let edited = self.edited.clone();
         let cursors = self.cursors.clone();
         let cursors_in = self.cursors_in.clone();
+        let sync_in = self.sync_in.clone();
         let bridge = self.clone();
         let on_message = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
             if event.origin() != origin || !event.source().is_some_and(|s| js_sys::Object::is(&s, &parent)) {
@@ -503,6 +526,9 @@ impl Bridge {
                     // Whether it shows places of people; the old document's list is dropped (an empty one replaces it).
                     cursors.set(js_sys::Reflect::get(&data, &JsValue::from_str("cursors")).ok().and_then(|v| v.as_bool()).unwrap_or(false));
                     *cursors_in.borrow_mut() = Some(serde_json::json!({ "cursors": [] }));
+                    // Simultaneous editing: the marker keeps the order of this open among the sync messages.
+                    let sync = js_sys::Reflect::get(&data, &JsValue::from_str("sync")).ok().and_then(|v| v.as_bool()).unwrap_or(false);
+                    sync_in.borrow_mut().push(serde_json::json!({ "type": "open", "sync": sync }));
                     // The policy goes in with the file (one per file, the queue is capped).
                     queue_host_file(&inbox, &policy_slot, (name, bytes), policy(&data));
                 }
@@ -514,6 +540,11 @@ impl Bridge {
                     // Plain JSON by the wire contract; anything else is dropped.
                     let Some(m) = js_sys::JSON::stringify(&data).ok().and_then(|s| s.as_string()).and_then(|s| serde_json::from_str(&s).ok()) else { return };
                     *cursors_in.borrow_mut() = Some(m);
+                }
+                Some("wordcraft:collab-sync-state" | "wordcraft:collab-apply" | "wordcraft:collab-ids") => {
+                    // Plain JSON by the wire contract; anything else is dropped.
+                    let Some(m) = js_sys::JSON::stringify(&data).ok().and_then(|s| s.as_string()).and_then(|s| serde_json::from_str(&s).ok()) else { return };
+                    sync_in.borrow_mut().push(m);
                 }
                 Some("wordcraft:insert-table") => {
                     // Without a usable id there is nobody to answer.

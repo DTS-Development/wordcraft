@@ -405,6 +405,9 @@ pub struct Session {
     /// Simultaneous editing (`sync` mode): the shared-edit state machine. Every successful top-level
     /// command is diffed into ops here; `None` outside sync mode, where nothing changes.
     pub sync: Option<wordcraft_collab::WordSync>,
+    /// The sync state of the document `set_document` just replaced: the host's reload (a new saved
+    /// revision) lays its unconfirmed edits on the new document ([`Session::sync_reset`]).
+    pub sync_old: Option<wordcraft_collab::WordSync>,
     /// Nesting of `run` (macros and repeat run commands inside commands): only the outermost one reports edits.
     run_depth: u32,
     /// Undo/Redo already sent its change in sync mode: the command's own diff is skipped.
@@ -670,6 +673,7 @@ impl Session {
             history: Vec::new(),
             undo_evicted: 0,
             sync: None,
+            sync_old: None,
             run_depth: 0,
             sync_handled: false,
             redo: Vec::new(),
@@ -1147,6 +1151,18 @@ impl Session {
         self.relayout();
         Ok(true)
     }
+    /// The host reloaded the document at a new saved revision `rev`: the earlier sync state moves
+    /// onto it, its unconfirmed text edits laid over the new document. Returns how many edits could not be.
+    pub fn sync_reset(&mut self, mut old: wordcraft_collab::WordSync, rev: u64) -> Result<usize, wordcraft_collab::SyncError> {
+        let lost = old.reset(&mut self.doc, rev)?;
+        self.sync = Some(old);
+        self.sync_old = None;
+        self.rev = self.rev.wrapping_add(1);
+        self.clamp_selection();
+        self.relayout();
+        Ok(lost)
+    }
+
     /// Drop history (after open / new).
     pub fn reset_history(&mut self) {
         self.autocap = None;
@@ -1183,6 +1199,9 @@ impl Session {
     /// Replace the document (open/new).
     pub fn set_document(&mut self, doc: Document) {
         self.autocap = None;
+        if let Some(s) = self.sync.take() {
+            self.sync_old = Some(s);
+        }
         self.document_id = self.document_id.wrapping_add(1);
         self.bib_style = doc_bib_style(&doc);
         self.doc = doc;
@@ -1251,6 +1270,7 @@ impl Session {
             new_header_parts: _,
             // Simultaneous editing is host wiring and the shared log, not an edit snapshot.
             sync: _,
+            sync_old: _,
             run_depth: _,
             sync_handled: _,
             history,

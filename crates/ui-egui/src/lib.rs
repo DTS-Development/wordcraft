@@ -58,6 +58,7 @@ pub mod frame;
 pub mod guides;
 pub mod host_goto;
 pub mod host_lock;
+pub mod host_sync;
 pub mod host_table;
 pub mod i18n;
 pub mod icons;
@@ -692,6 +693,8 @@ pub struct WordApp {
     host_view_next_keep: bool,
     /// Where the other people of a shared document are (the parent's `collab-cursors`); empty otherwise.
     pub remote_cursors: Vec<remote_cursors::RemoteCursor>,
+    /// Web, document opened with `sync`: the messages to and from the host ([`host_sync`]).
+    pub host_sync: host_sync::HostSync,
     /// Their drawn figures, made again only when the document, layout or list changes.
     pub(crate) remote_figures: remote_cursors::FigureCache,
     /// The selection last handed to [`Services::on_cursor`] (`None`: none, or cleared).
@@ -804,6 +807,7 @@ impl WordApp {
             host_opened: false,
             host_view_next_keep: false,
             remote_cursors: Vec::new(),
+            host_sync: Default::default(),
             remote_figures: Default::default(),
             cursor_sent: None,
             change_picture_target: None,
@@ -2142,6 +2146,7 @@ impl WordApp {
         }
         options::sync(self);
         self.settle_async_saves();
+        self.pump_sync();
         // Chinese text wants the Chinese face before the Japanese one (one glyph style per line).
         // An installed CJK font is read only once CJK text is shown (#241): a CJK interface, the
         // language names in Options, or a file name the caption is drawing. A file opened later

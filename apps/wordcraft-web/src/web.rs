@@ -192,8 +192,12 @@ impl eframe::App for WebShell {
             bridge.deliver_gotos(&mut self.app);
             bridge.deliver_bytes(&mut self.app);
             bridge.deliver_cursors(&mut self.app);
+            bridge.deliver_sync(&mut self.app);
         }
         self.app.logic(ctx);
+        if let Some(bridge) = &self.bridge {
+            bridge.flush_sync(&mut self.app);
+        }
         // Store changed preferences straight away: a reload or closed tab runs no exit code (#2132).
         if let Some(json) = self.prefs.changed(&self.app) {
             match local_storage() {
