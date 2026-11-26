@@ -5264,6 +5264,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "wordcraft-collab",
  "wordcraft-doc",
  "wordcraft-docbin",
  "wordcraft-docx",

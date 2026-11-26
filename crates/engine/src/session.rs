@@ -399,6 +399,11 @@ pub struct Session {
     history: Vec<Arc<Undo>>,
     /// Undo steps dropped so far because of the undo limit.
     undo_evicted: u64,
+    /// Simultaneous editing (`sync` mode): the shared-edit state machine. Every successful top-level
+    /// command is diffed into ops here; `None` outside sync mode, where nothing changes.
+    pub sync: Option<wordcraft_collab::WordSync>,
+    /// Nesting of `run` (macros and repeat run commands inside commands): only the outermost one reports edits.
+    run_depth: u32,
     redo: Vec<Arc<Undo>>,
     /// Typing is coalesced into one undo step until something else happens.
     typing_open: bool,
@@ -659,6 +664,8 @@ impl Session {
             new_header_parts: Vec::new(),
             history: Vec::new(),
             undo_evicted: 0,
+            sync: None,
+            run_depth: 0,
             redo: Vec::new(),
             typing_open: false,
             join_next: false,
@@ -1179,6 +1186,9 @@ impl Session {
             status: _,
             // Headers just created to edit: closing checks they still exist and are empty.
             new_header_parts: _,
+            // Simultaneous editing is host wiring and the shared log, not an edit snapshot.
+            sync: _,
+            run_depth: _,
             history,
             undo_evicted,
             redo,
@@ -1293,6 +1303,13 @@ impl Session {
     /// control channel). Mutating commands are undoable; a failed command leaves the document as
     /// it was; a panic inside a command becomes an error.
     pub fn run(&mut self, id: &str, params: &Value) -> Result<Value, CmdError> {
+        self.run_depth += 1;
+        let r = self.run_inner(id, params);
+        self.run_depth -= 1;
+        r
+    }
+
+    fn run_inner(&mut self, id: &str, params: &Value) -> Result<Value, CmdError> {
         let join = std::mem::take(&mut self.join_next);
         let reg = self.registry.clone();
         let Some(spec) = reg.get(id) else { return Err(CmdError::Unknown(id.to_string())) };
@@ -1401,6 +1418,23 @@ impl Session {
                     // Glued connectors follow the shapes they join.
                     if crate::cmd::connectors::reroutes_after(id) && crate::cmd::connectors::reroute(self) {
                         self.touch();
+                    }
+                    // Simultaneous editing: the finished edit becomes ops. One that can't be sent (no
+                    // ids left, state out of step) is undone like a failed command, so the document
+                    // never drifts from the log.
+                    if self.run_depth == 1
+                        && let (Some(sync), Some((before, sel, hist, redo, typing, evicted, column))) = (self.sync.as_mut(), &before_doc)
+                        && let Err(e) = sync.local_edit(before, &self.doc)
+                    {
+                        self.doc = before.clone();
+                        self.sel = sel.clone();
+                        self.history = hist.clone();
+                        self.redo = redo.clone();
+                        self.typing_open = *typing;
+                        self.undo_evicted = *evicted;
+                        self.column = column.clone();
+                        self.status = format!("{id}: {e}");
+                        return Err(CmdError::Failed(format!("{id}: {e}")));
                     }
                 }
                 self.clamp_selection();
