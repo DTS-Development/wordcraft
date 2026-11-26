@@ -408,6 +408,8 @@ pub struct Session {
     /// The sync state of the document `set_document` just replaced: the host's reload (a new saved
     /// revision) lays its unconfirmed edits on the new document ([`Session::sync_reset`]).
     pub sync_old: Option<wordcraft_collab::WordSync>,
+    /// Other places (people's carets) the UI wants moved with the remote edits ([`Session::sync_receive`]).
+    pub sync_track: Vec<Pos>,
     /// Nesting of `run` (macros and repeat run commands inside commands): only the outermost one reports edits.
     run_depth: u32,
     /// Undo/Redo already sent its change in sync mode: the command's own diff is skipped.
@@ -674,6 +676,7 @@ impl Session {
             undo_evicted: 0,
             sync: None,
             sync_old: None,
+            sync_track: Vec::new(),
             run_depth: 0,
             sync_handled: false,
             redo: Vec::new(),
@@ -1147,7 +1150,14 @@ impl Session {
     /// document without an undo step or the dirty flag; my undo and redo lists are carried over them.
     pub fn sync_receive(&mut self, e: &wordcraft_collab::Entry) -> Result<bool, wordcraft_collab::SyncError> {
         let Some(sync) = self.sync.as_mut() else { return Ok(false) };
-        let remote = sync.receive(e, &mut self.doc)?;
+        // The caret, the selection and the tracked places move with the edits (a composition in progress follows the caret).
+        let mut tracked = std::mem::take(&mut self.sync_track);
+        let mut places: Vec<&mut Pos> = vec![&mut self.sel.anchor, &mut self.sel.focus];
+        places.extend(tracked.iter_mut());
+        let received = sync.receive_with(e, &mut self.doc, &mut places);
+        drop(places);
+        self.sync_track = tracked;
+        let remote = received?;
         if remote.is_empty() {
             return Ok(false);
         }
@@ -1278,6 +1288,7 @@ impl Session {
             // Simultaneous editing is host wiring and the shared log, not an edit snapshot.
             sync: _,
             sync_old: _,
+            sync_track: _,
             run_depth: _,
             sync_handled: _,
             history,

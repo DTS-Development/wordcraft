@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 use craft_collab_ot::client::{Batch, ClientError, Entry, Received, SyncClient};
 use craft_collab_ot::core::{transform_seq, Doc, Invert};
 use craft_collab_ot::text::TextOp;
-use wordcraft_doc::Document;
+use wordcraft_doc::{Document, Pos};
 
 use crate::ops::{apply_ops, diff_docs, state_of, state_with_ids, sync_document};
 use crate::state::{IdGen, WordDoc, WordOp};
@@ -158,6 +158,11 @@ impl WordSync {
     /// 서버가 확정한 항목을 받아 원격 변경을 `doc`에 적용한다.
     /// 돌려주는 값: 로컬 상태에 새로 적용된 원격 op들(문서가 바뀐 것; 비면 바뀐 게 없다). 되돌리기 목록이 이걸로 변환된다.
     pub fn receive(&mut self, e: &Entry<WordOp>, doc: &mut Document) -> Result<Vec<WordOp>, SyncError> {
+        self.receive_with(e, doc, &mut [])
+    }
+
+    /// [`Self::receive`]와 같되 `positions`(캐럿·선택·남의 위치)를 원격 편집에 맞춰 옮긴다.
+    pub fn receive_with(&mut self, e: &Entry<WordOp>, doc: &mut Document, positions: &mut [&mut Pos]) -> Result<Vec<WordOp>, SyncError> {
         let Received { old, confirmed, local, .. } = self.client.receive(e)?;
         if old {
             return Ok(Vec::new());
@@ -168,7 +173,16 @@ impl WordSync {
         if local.is_empty() {
             return Ok(Vec::new());
         }
+        // 위치는 적용 전 문서·상태에서 잡아 두고, 적용한 뒤 새 문서에서 푼다.
+        let mut anchors: Vec<_> = positions.iter().map(|p| crate::cursor::anchor(doc, &self.local, p)).collect();
         apply_ops(&mut self.local, doc, &local).map_err(|x| SyncError::Diverged(x.to_string()))?;
+        for (p, a) in positions.iter_mut().zip(anchors.iter_mut()) {
+            let Some(a) = a else { continue };
+            crate::cursor::shift(a, &local);
+            if let Some(q) = crate::cursor::resolve(doc, &self.local, a) {
+                **p = q;
+            }
+        }
         Ok(local)
     }
 
@@ -780,5 +794,26 @@ mod tests {
         let ba = a.sync.next_send().unwrap();
         b.sync.receive(&Entry { rev: 2, base: ba.base, own: false, ops: ba.ops }, &mut b.doc).unwrap();
         assert_eq!(b.doc.body, reopened.body);
+    }
+
+    /// 남의 편집이 와도 내 캐럿은 같은 글자 곁에 남는다(앞에 글이 들어오면 밀리고, 칸의 캐럿은 열이 끼어도 같은 칸).
+    #[test]
+    fn caret_follows_remote_edits_even_inside_cells() {
+        let (mut a, mut b) = pair();
+        let mut caret = Pos::body(0, 3);
+        let mut in_cell = Pos { story: wordcraft_doc::StoryRef::Body, path: wordcraft_doc::Path(vec![1, 1, 1, 0]), off: 3 };
+        let (ba, bb) = (a.doc.clone(), b.doc.clone());
+        // B: 첫 단락 앞에 글을 쓰고 표 맨 앞에 열을 넣는다.
+        type_at(&mut b.doc, 0, 0, "XX");
+        insert_col(&mut b.doc, 0, 30.0);
+        b.sync.local_edit(&bb, &b.doc).unwrap();
+        let _ = ba;
+        let eb = b.sync.next_send().unwrap();
+        a.sync.receive_with(&Entry { rev: 1, base: eb.base, own: false, ops: eb.ops }, &mut a.doc, &mut [&mut caret, &mut in_cell]).unwrap();
+        assert_eq!(caret.off, 5, "앞에 들어온 2바이트만큼 밀린다");
+        assert_eq!(in_cell.path.0, vec![1, 1, 2, 0], "열이 끼어도 같은 칸");
+        assert_eq!(in_cell.off, 3);
+        let Block::Table(t) = &*a.doc.body[1] else { panic!() };
+        assert_eq!(t.rows[1].cells.len(), 3);
     }
 }

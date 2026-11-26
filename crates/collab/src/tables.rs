@@ -42,7 +42,7 @@ fn ctl_value(c: &wordcraft_doc::ControlWrap) -> Option<Value> {
 }
 
 /// 칸이 덮는 열 수.
-fn span_of(c: &Cell) -> usize {
+pub(crate) fn span_of(c: &Cell) -> usize {
     (c.props.span as usize).max(1)
 }
 fn cover_of(r: &Row) -> usize {

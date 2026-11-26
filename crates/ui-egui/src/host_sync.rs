@@ -85,6 +85,11 @@ impl WordApp {
                 }
             }
             Some("wordcraft:collab-apply") if self.host_sync.on => self.apply_changes(m),
+            Some("wordcraft:collab-reject") if self.host_sync.on => {
+                // A refused change will never be confirmed: the pages can't be kept equal from here.
+                let reason = m.get("reason").and_then(Value::as_str).unwrap_or("unknown");
+                self.sync_failed(&format!("the server refused a change ({reason})"));
+            }
             Some("wordcraft:collab-ids") => {
                 if let (Some(from), Some(count), Some(sync)) = (num("from"), num("count"), self.session.sync.as_mut()) {
                     sync.ids.add_lease(from, count);
@@ -128,6 +133,22 @@ impl WordApp {
 
     fn apply_changes(&mut self, m: &Value) {
         let Some(changes) = m.get("changes").and_then(Value::as_array) else { return };
+        // The others' places move with the edits too (the caret and selection do inside the session).
+        self.session.sync_track = self.remote_cursors.iter().flat_map(|c| [c.anchor.clone(), c.head.clone()]).collect();
+        self.apply_each(changes);
+        let moved = std::mem::take(&mut self.session.sync_track);
+        if moved.len() == self.remote_cursors.len() * 2 {
+            for (c, p) in self.remote_cursors.iter_mut().zip(moved.chunks(2)) {
+                c.anchor = p[0].clone();
+                c.head = p[1].clone();
+            }
+        }
+        if let (Some(f), Some(sync)) = (m.get("floor").and_then(Value::as_u64), self.session.sync.as_mut()) {
+            sync.set_floor(f);
+        }
+    }
+
+    fn apply_each(&mut self, changes: &[Value]) {
         for c in changes {
             let rev = c.get("rev").and_then(Value::as_u64);
             let ops = c.pointer("/data/ops").cloned().and_then(|v| serde_json::from_value::<Vec<WordOp>>(v).ok());
@@ -138,9 +159,6 @@ impl WordApp {
             if let Err(e) = self.session.sync_receive(&entry) {
                 return self.sync_failed(&e.to_string());
             }
-        }
-        if let (Some(f), Some(sync)) = (m.get("floor").and_then(Value::as_u64), self.session.sync.as_mut()) {
-            sync.set_floor(f);
         }
     }
 
@@ -201,6 +219,7 @@ mod tests {
     fn two_pages_exchange_changes_through_host_messages() {
         let page = || WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), crate::Services::default());
         let (mut a, mut b) = (page(), page());
+        let mut c = page();
         let mut server_rev = 0u64;
         for (x, who) in [(&mut a, "a"), (&mut b, "b")] {
             x.host_opened = true;
@@ -229,5 +248,15 @@ mod tests {
         assert!(text(&b).contains("hello"), "b has a's text");
         assert!(!b.session.dirty, "a remote change does not dirty b");
         assert!(a.session.sync.as_ref().is_some_and(|s| !s.has_pending()), "a's change is confirmed");
+        // A refused change stops syncing and says so.
+        c.host_opened = true;
+        c.host_sync.inbox.extend([
+            json!({ "type": "open", "sync": true }),
+            json!({ "type": "wordcraft:collab-sync-state", "rev": 0, "reset": false, "floor": 0 }),
+            json!({ "type": "wordcraft:collab-reject", "seq": 1, "region": "doc", "reason": "invalid" }),
+        ]);
+        c.pump_sync();
+        assert!(c.session.sync.is_none());
+        assert!(c.status_msg.as_ref().is_some_and(|(m, _)| m.contains("refused")));
     }
 }

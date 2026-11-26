@@ -36,7 +36,7 @@
 //!   For `"save"` the document counts as saved, as with File › Save (no `wordcraft:save` goes out);
 //!   `"check"` and `"preview"` change nothing in the app.
 //! - `wordcraft:collab-cursor` (to the parent), only for a document opened with `cursors: true`: `{ region: "doc", pos: { anchor, head } }` (the caret and selection as the engine's `Pos`, `{story, path, off}`; a caret has anchor == head) when they change, `{ region: null }` when a new document replaces the open one. Not sent while an IME composition runs. `wordcraft:collab-cursors` (from the parent): `{ cursors: [{ conn, user, name, color, role, region, pos? }] }`, the other people's places, drawn as a shaded selection and a caret with a name tag; only entries in the body are drawn (a place in a header, footer, note or text box is skipped).
-//! - `wordcraft:open` also takes `sync` (simultaneous editing, see `host_sync` in the UI crate): `wordcraft:collab-sync-state`, `wordcraft:collab-apply` and `wordcraft:collab-ids` come from the parent; `wordcraft:collab-changed` (`{ seq, region: "doc", payloadKind: "ops", data: { v: 1, ops }, baseRev }`) and `wordcraft:collab-id-lease` (`{ n }`) go to it.
+//! - `wordcraft:open` also takes `sync` (simultaneous editing, see `host_sync` in the UI crate): `wordcraft:collab-sync-state`, `wordcraft:collab-apply`, `wordcraft:collab-ids` and `wordcraft:collab-reject` (the server refused a change: syncing stops with a message) come from the parent; `wordcraft:collab-changed` (`{ seq, region: "doc", payloadKind: "ops", data: { v: 1, ops }, baseRev }`) and `wordcraft:collab-id-lease` (`{ n }`) go to it.
 //! - `wordcraft:open` also takes `live` (send `edited`, default false) and `keepView` (the document replaces the open one in place: its scroll, caret and zoom are put back on the new one as far as it has the places, default false).
 //! - `wordcraft:open` also takes `readOnly` (no edits, no dirty or save events, default false), `chrome` (false hides the ribbon, status bar and rulers, default true) and `zoomControls` (a floating zoom control while chrome is hidden, default false). They apply to that document only; a failed open restores the previous values. A save or table export of a read-only document fails with reason `read-only`.
 //! - `wordcraft:bytes-failed` (to the parent): `{ id, purpose, reason }`; `reason` is `not-ready`
@@ -551,7 +551,7 @@ impl Bridge {
                     let Some(m) = js_sys::JSON::stringify(&data).ok().and_then(|s| s.as_string()).and_then(|s| serde_json::from_str(&s).ok()) else { return };
                     *cursors_in.borrow_mut() = Some(m);
                 }
-                Some("wordcraft:collab-sync-state" | "wordcraft:collab-apply" | "wordcraft:collab-ids") => {
+                Some("wordcraft:collab-sync-state" | "wordcraft:collab-apply" | "wordcraft:collab-ids" | "wordcraft:collab-reject") => {
                     // Plain JSON by the wire contract; anything else is dropped.
                     let Some(m) = js_sys::JSON::stringify(&data).ok().and_then(|s| s.as_string()).and_then(|s| serde_json::from_str(&s).ok()) else { return };
                     sync_in.borrow_mut().push(m);

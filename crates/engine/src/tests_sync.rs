@@ -127,6 +127,10 @@ fn run(seed: u64, sites: usize, steps: usize) {
                     eprintln!("site {c} receives rev {} own {}", e.rev, e.own);
                 }
                 ss[c].sync_receive(&e).unwrap_or_else(|x| panic!("seed {seed}: {x}"));
+                // 캐럿·선택은 항상 문서 안의 자리다.
+                let s = &ss[c];
+                assert_eq!(s.doc.clamp(&s.sel.anchor), s.sel.anchor, "seed {seed} site {c}: anchor outside the document");
+                assert_eq!(s.doc.clamp(&s.sel.focus), s.sel.focus, "seed {seed} site {c}: focus outside the document");
             }
         }
         for i in 0..sites {
