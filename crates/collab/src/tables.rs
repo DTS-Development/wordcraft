@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 use wordcraft_doc::{Block, Blocks, Cell, Row, Table};
 
 use crate::state::{IdGen, KeyedSeq, WordDoc, WordOp};
+use crate::revs::Revs;
 use crate::story::{blocks_to_delta, delta_to_blocks, table_ids, StoryError};
 
 const CTL: &str = "$ctl";
@@ -25,13 +26,17 @@ pub struct Ctx<'a> {
     pub st: &'a WordDoc,
     pub ids: &'a mut dyn IdGen,
     pub out: Vec<WordOp>,
+    /// 앞·뒤 문서의 변경 추적 위치 <-> 번호.
+    pub rb: Revs,
+    pub ra: Revs,
 }
 
 // ---------- 속성 <-> 레지스터 ----------
 
 /// 기본값과 다른 속성만 이름 -> 값으로.
-fn props_map<T: Serialize + Default>(p: &T) -> Map<String, Value> {
-    let v = serde_json::to_value(p).unwrap_or(Value::Null);
+fn props_map<T: Serialize + Default>(p: &T, revs: &Revs) -> Map<String, Value> {
+    let mut v = serde_json::to_value(p).unwrap_or(Value::Null);
+    revs.to_ids(&mut v);
     let d = serde_json::to_value(T::default()).unwrap_or(Value::Null);
     let (Value::Object(v), Value::Object(d)) = (v, d) else { return Map::new() };
     v.into_iter().filter(|(k, x)| d.get(k) != Some(x)).collect()
@@ -53,8 +58,8 @@ fn ncols(t: &Table) -> usize {
     t.rows.iter().map(cover_of).max().unwrap_or(0).max(t.grid.len())
 }
 
-fn table_map(t: &Table) -> Map<String, Value> {
-    let mut m = props_map(&t.props);
+fn table_map(t: &Table, revs: &Revs) -> Map<String, Value> {
+    let mut m = props_map(&t.props, revs);
     if !t.grid.is_empty() && t.grid.len() != ncols(t) {
         m.insert(GRID_LEN.into(), Value::from(t.grid.len()));
     }
@@ -63,8 +68,8 @@ fn table_map(t: &Table) -> Map<String, Value> {
     }
     m
 }
-fn row_map(r: &Row, ncols: usize) -> Map<String, Value> {
-    let mut m = props_map(&r.props);
+fn row_map(r: &Row, ncols: usize, revs: &Revs) -> Map<String, Value> {
+    let mut m = props_map(&r.props, revs);
     if cover_of(r) != ncols {
         m.insert(COVER.into(), Value::from(cover_of(r)));
     }
@@ -73,8 +78,8 @@ fn row_map(r: &Row, ncols: usize) -> Map<String, Value> {
     }
     m
 }
-fn cell_map(c: &Cell) -> Map<String, Value> {
-    let mut m = props_map(&c.props);
+fn cell_map(c: &Cell, revs: &Revs) -> Map<String, Value> {
+    let mut m = props_map(&c.props, revs);
     if let Some(x) = ctl_value(&c.controls) {
         m.insert(CTL.into(), x);
     }
@@ -95,11 +100,13 @@ fn diff_map(prefix: &str, before: &Map<String, Value>, after: &Map<String, Value
     }
 }
 
-fn from_map<T: serde::de::DeserializeOwned + Default>(m: Map<String, Value>) -> Result<T, StoryError> {
+fn from_map<T: serde::de::DeserializeOwned + Default>(m: Map<String, Value>, revs: &Revs) -> Result<T, StoryError> {
     if m.is_empty() {
         return Ok(T::default());
     }
-    serde_json::from_value(Value::Object(m)).map_err(|e| StoryError::Bad(e.to_string()))
+    let mut v = Value::Object(m);
+    revs.to_index(&mut v);
+    serde_json::from_value(v).map_err(|e| StoryError::Bad(e.to_string()))
 }
 
 fn take_ctl(m: &mut Map<String, Value>) -> Result<wordcraft_doc::ControlWrap, StoryError> {
@@ -284,7 +291,7 @@ pub fn diff_story(ctx: &mut Ctx, key: &str, before: &[Arc<Block>], after: &[Arc<
         .collect();
     let pair = pair_tables(&b_tables, &a_tables);
     let tids: Vec<u64> = pair.iter().map(|p| p.map_or_else(|| ctx.ids.next_id(), |j| before_tids[j])).collect();
-    let after_delta = blocks_to_delta(after, &mut |k, _| tids[k]);
+    let after_delta = blocks_to_delta(after, &mut |k, _| tids[k], &ctx.ra);
     let d = before_delta.diff(&after_delta);
     if !d.is_empty() {
         ctx.out.push(WordOp::Text(TextOp { key: key.into(), delta: d }));
@@ -329,7 +336,7 @@ fn diff_table(ctx: &mut Ctx, tid: u64, bt: &Table, at: &Table) -> Result<(), Str
     if bt == at {
         return Ok(());
     }
-    diff_map(&format!("t:{tid}:"), &table_map(bt), &table_map(at), &mut ctx.out);
+    diff_map(&format!("t:{tid}:"), &table_map(bt, &ctx.rb), &table_map(at, &ctx.ra), &mut ctx.out);
     let (nb, na) = (ncols(bt), ncols(at));
     let rows_key = format!("rows:{tid}");
     let cols_key = format!("cols:{tid}");
@@ -359,10 +366,10 @@ fn diff_table(ctx: &mut Ctx, tid: u64, bt: &Table, at: &Table) -> Result<(), Str
         let ar = &at.rows[j];
         let br = m.map(|b| &bt.rows[b]);
         let before_map = match br {
-            Some(b) => row_map(b, nb),
+            Some(b) => row_map(b, nb, &ctx.rb),
             None => Map::new(),
         };
-        diff_map(&format!("r:{rid}:"), &before_map, &row_map(ar, na), &mut ctx.out);
+        diff_map(&format!("r:{rid}:"), &before_map, &row_map(ar, na, &ctx.ra), &mut ctx.out);
         let before_starts = br.map(|b| starts(b, nb));
         for (c, cell) in starts(ar, na).into_iter().enumerate() {
             let Some(cell) = cell else { continue };
@@ -400,7 +407,7 @@ fn diff_cell(ctx: &mut Ctx, key: &str, bc: &Cell, ac: &Cell) -> Result<(), Strin
     if bc == ac {
         return Ok(());
     }
-    diff_map(&format!("c:{key}:"), &cell_map(bc), &cell_map(ac), &mut ctx.out);
+    diff_map(&format!("c:{key}:"), &cell_map(bc, &ctx.rb), &cell_map(ac, &ctx.ra), &mut ctx.out);
     diff_story(ctx, &format!("cell:{key}"), &bc.blocks, &ac.blocks)
 }
 
@@ -408,14 +415,14 @@ fn diff_cell(ctx: &mut Ctx, key: &str, bc: &Cell, ac: &Cell) -> Result<(), Strin
 fn diff_cell_state(ctx: &mut Ctx, key: &str, ac: &Cell) -> Result<(), String> {
     let prefix = format!("c:{key}:");
     let before = ctx.st.reg_map(&prefix);
-    diff_map(&prefix, &before, &cell_map(ac), &mut ctx.out);
+    diff_map(&prefix, &before, &cell_map(ac, &ctx.ra), &mut ctx.out);
     let story = format!("cell:{key}");
     let blocks = project_story(ctx.st, &story).map_err(|e| e.to_string())?;
     diff_story(ctx, &story, &blocks, &ac.blocks)
 }
 
 fn new_table(ctx: &mut Ctx, tid: u64, t: &Table) -> Result<(), String> {
-    diff_map(&format!("t:{tid}:"), &Map::new(), &table_map(t), &mut ctx.out);
+    diff_map(&format!("t:{tid}:"), &Map::new(), &table_map(t, &ctx.ra), &mut ctx.out);
     let n = ncols(t);
     let cols_key = format!("cols:{tid}");
     let cols = seq_ops(&cols_key, &[], &vec![None; n], ctx.ids, &mut ctx.out);
@@ -425,7 +432,7 @@ fn new_table(ctx: &mut Ctx, tid: u64, t: &Table) -> Result<(), String> {
     let rows_key = format!("rows:{tid}");
     let rids = seq_ops(&rows_key, &[], &vec![None; t.rows.len()], ctx.ids, &mut ctx.out);
     for (rid, r) in rids.iter().zip(&t.rows) {
-        diff_map(&format!("r:{rid}:"), &Map::new(), &row_map(r, n), &mut ctx.out);
+        diff_map(&format!("r:{rid}:"), &Map::new(), &row_map(r, n, &ctx.ra), &mut ctx.out);
         for (c, cell) in starts(r, n).into_iter().enumerate() {
             if let Some(cell) = cell {
                 diff_cell_state(ctx, &cell_key(*rid, cols[c]), cell)?;
@@ -438,18 +445,23 @@ fn new_table(ctx: &mut Ctx, tid: u64, t: &Table) -> Result<(), String> {
 // ---------- 투영(상태 -> 문서) ----------
 
 pub fn project_story(st: &WordDoc, key: &str) -> Result<Blocks, StoryError> {
-    project_story_at(st, key, 0)
+    project_story_with(st, key, &Revs::of_state(st))
 }
 
-fn project_story_at(st: &WordDoc, key: &str, depth: usize) -> Result<Blocks, StoryError> {
+/// [`project_story`]에 상태의 변경 추적 대응(`Revs::of_state`)을 미리 구해 넘긴다(여러 스토리를 이어 투영할 때).
+pub fn project_story_with(st: &WordDoc, key: &str, revs: &Revs) -> Result<Blocks, StoryError> {
+    project_story_at(st, key, 0, revs)
+}
+
+fn project_story_at(st: &WordDoc, key: &str, depth: usize, revs: &Revs) -> Result<Blocks, StoryError> {
     if depth > MAX_DEPTH {
         return Err(StoryError::Bad("표가 너무 깊이 중첩됐다".into()));
     }
-    delta_to_blocks(&st.story(key), &mut |tid| project_table(st, tid, depth + 1))
+    delta_to_blocks(&st.story(key), &mut |tid| project_table(st, tid, depth + 1, revs), revs)
 }
 
 /// 상태에 없는 표(동시에 지워졌거나 아직 안 온 것)는 1x1 빈 표로 대신한다.
-fn project_table(st: &WordDoc, tid: u64, depth: usize) -> Result<Table, StoryError> {
+fn project_table(st: &WordDoc, tid: u64, depth: usize, revs: &Revs) -> Result<Table, StoryError> {
     let rows_key = format!("rows:{tid}");
     if !st.seqs.contains_key(&rows_key) && st.reg_map(&format!("t:{tid}:")).is_empty() {
         return Ok(Table::new(1, 1, 72.0));
@@ -469,7 +481,7 @@ fn project_table(st: &WordDoc, tid: u64, depth: usize) -> Result<Table, StoryErr
         let mut cells = Vec::new();
         let mut c = 0;
         while c < cover {
-            let mut cell = project_cell(st, &cell_key(rid, cols[c]), depth)?;
+            let mut cell = project_cell(st, &cell_key(rid, cols[c]), depth, revs)?;
             // 동시에 열이 지워져 걸침이 표 밖으로 나가면 남은 열까지만 덮는다.
             if c + span_of(&cell) > cover {
                 cell.props.span = (cover - c) as u32;
@@ -477,18 +489,18 @@ fn project_table(st: &WordDoc, tid: u64, depth: usize) -> Result<Table, StoryErr
             c += span_of(&cell);
             cells.push(cell);
         }
-        rows.push(Row { props: from_map(rm)?, cells, controls: rcontrols });
+        rows.push(Row { props: from_map(rm, revs)?, cells, controls: rcontrols });
     }
-    Ok(Table { props: from_map(m)?, grid, rows, controls })
+    Ok(Table { props: from_map(m, revs)?, grid, rows, controls })
 }
 
 /// 칸 하나. 상태에 아무것도 없는 칸(동시에 행과 열이 따로 생겼다)은 빈 칸이다.
-fn project_cell(st: &WordDoc, key: &str, depth: usize) -> Result<Cell, StoryError> {
+fn project_cell(st: &WordDoc, key: &str, depth: usize, revs: &Revs) -> Result<Cell, StoryError> {
     let mut cm = st.reg_map(&format!("c:{key}:"));
     let story = format!("cell:{key}");
     if cm.is_empty() && st.story(&story).is_empty() {
         return Ok(Cell::empty());
     }
     let controls = take_ctl(&mut cm)?;
-    Ok(Cell { props: from_map(cm)?, blocks: project_story_at(st, &story, depth)?, controls })
+    Ok(Cell { props: from_map(cm, revs)?, blocks: project_story_at(st, &story, depth, revs)?, controls })
 }

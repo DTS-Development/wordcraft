@@ -17,3 +17,4 @@ craft-collab-ot = { path = "../../../craft-collab-ot" }
 
 [dev-dependencies]
 wordcraft-docx = { workspace = true }
+zip = { workspace = true }

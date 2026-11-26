@@ -2,6 +2,7 @@
 //! 바꾸고 되돌린다. 변환 규칙 자체는 `craft-collab-ot`가 맡는다.
 pub mod cursor;
 pub mod ops;
+pub mod revs;
 pub mod sections;
 pub mod state;
 pub mod story;

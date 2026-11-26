@@ -8,10 +8,11 @@ use craft_collab_ot::core::Doc;
 use craft_collab_ot::reg::RegOp;
 use wordcraft_doc::{Blocks, Document, Part};
 
+use crate::revs::Revs;
 use crate::sections;
 use crate::state::{Counter, IdGen, WordDoc, WordOp};
 use crate::story::{table_ids, StoryError};
-use crate::tables::{diff_story, project_story, Ctx};
+use crate::tables::{diff_story, project_story_with, Ctx};
 use serde_json::Value;
 
 pub fn part_key(id: u32) -> String {
@@ -30,7 +31,9 @@ pub fn diff_docs(st: &WordDoc, before: &Document, after: &Document, ids: &mut dy
 
 /// `full`이면 `before`는 비어 있다고 보고 본문 밖 정보도 모두 낸다(처음 상태 만들기).
 fn diff_docs_with(st: &WordDoc, before: &Document, after: &Document, ids: &mut dyn IdGen, full: bool) -> Result<Vec<WordOp>, String> {
-    let mut ctx = Ctx { st, ids, out: Vec::new() };
+    // 변경 추적: 번호가 아직 없는 것(처음 상태 만들기)은 문서 순서대로 새 번호를 뽑는다.
+    let ra = Revs::from_ids(revision_ids(before, after, ids));
+    let mut ctx = Ctx { st, ids, out: Vec::new(), rb: Revs::of_doc(before), ra };
     diff_story(&mut ctx, "body", &before.body, &after.body)?;
     for (id, p) in &after.parts {
         let key = part_key(*id);
@@ -54,8 +57,31 @@ fn diff_docs_with(st: &WordDoc, before: &Document, after: &Document, ids: &mut d
             ctx.out.push(WordOp::Reg(RegOp::del(key)));
         }
     }
-    sections::diff(before, after, full, &mut ctx.out);
+    let (rb, ra) = (ctx.rb.clone(), ctx.ra.clone());
+    sections::diff(before, after, full, (&rb, &ra), &mut ctx.out);
     Ok(ctx.out)
+}
+
+/// 문서의 변경 추적 번호들(위치 순서). 번호가 없는 것(0)은 `before`에 같은 내용(종류·글쓴이·날짜·이동 이름)의 변경이
+/// 있으면 그 번호를 이어받고(저장본을 다시 열었을 때), 없으면 `ids`에서 새로 뽑는다.
+pub(crate) fn revision_ids(before: &Document, after: &Document, ids: &mut dyn IdGen) -> Vec<u64> {
+    let mut free: Vec<(u64, &wordcraft_doc::Revision)> = before.revisions.iter().filter(|r| r.id != 0).map(|r| (r.id, r)).collect();
+    let same = |a: &wordcraft_doc::Revision, b: &wordcraft_doc::Revision| {
+        a.kind == b.kind && a.author == b.author && a.date == b.date && a.move_name == b.move_name
+    };
+    after
+        .revisions
+        .iter()
+        .map(|r| {
+            if r.id != 0 {
+                return r.id;
+            }
+            match free.iter().position(|(_, b)| same(b, r)) {
+                Some(i) => free.remove(i).0,
+                None => ids.next_id(),
+            }
+        })
+        .collect()
 }
 
 /// 문서를 열 때의 확정 상태. 모든 참가자가 같은 파일에서 같은 id를 얻도록 결정적이다(1부터 차례로).
@@ -89,26 +115,160 @@ fn reuse(old: &Blocks, new: Blocks) -> Blocks {
 
 /// op들을 상태에 적용하고, 문서의 스토리를 상태에 맞게 다시 투영한다(바뀐 블록만 바뀐다).
 pub fn apply_ops(st: &mut WordDoc, doc: &mut Document, ops: &[WordOp]) -> Result<(), StoryError> {
+    // 본문·부분 스토리의 글 편집은 바뀐 문단만 다시 투영한다. 다른 종류가 하나라도 있으면 전체를 다시 투영한다.
+    // 변경 추적 목록이 바뀌면 글 속 표지가 가리키는 위치도 다시 정해야 하니 전체를 다시 투영한다.
+    let mut full = ops.iter().any(|op| matches!(op, WordOp::Reg(r) if r.key.starts_with("rv:")));
+    // 본문 밖 정보는 그 키가 바뀐 때만 다시 투영한다(스토리보다 먼저: 변경 추적 위치가 거기서 정해진다).
+    let sections_touched = ops.iter().any(|op| matches!(op, WordOp::Reg(r) if sections::is_section_key(&r.key)));
+    // 시험에서는 증분 결과를 전체 투영과 견준다(들어올 때 이미 같았던 경우만: 정규화 차이는 증분이 만든 것이 아니다).
+    #[cfg(test)]
+    let was_same = doc.body.len() < 2000 && {
+        let mut whole = doc.clone();
+        sync_stories(st, &mut whole).is_ok() && whole.body == doc.body && whole.parts == doc.parts
+    };
     for op in ops {
         st.apply(op).map_err(|e| StoryError::Bad(e.to_string()))?;
+        if full {
+            continue;
+        }
+        match op {
+            WordOp::Text(t) if incremental(st, doc, &t.key, &t.delta).is_some() => {
+                #[cfg(test)]
+                if was_same {
+                    let mut whole = doc.clone();
+                    sync_stories(st, &mut whole)?;
+                    if !(whole.body == doc.body && whole.parts == doc.parts) {
+                        let i = whole.body.iter().zip(doc.body.iter()).position(|(a, b)| a != b);
+                        panic!("증분 투영이 전체 투영과 다르다: {} {} vs {} 첫 차이 {:?}\ndelta {:?}\nstory {:?}\n증분 {:?}", t.key, whole.body.len(), doc.body.len(), i, t.delta, st.story(&t.key), doc.body.iter().map(|b| match &**b { wordcraft_doc::Block::Para(p) => p.text.clone(), _ => "T".into() }).collect::<Vec<_>>());
+                    }
+                }
+            }
+            _ => full = true,
+        }
     }
-    sync_stories(st, doc)?;
-    // 본문 밖 정보는 그 키가 바뀐 때만 다시 투영한다.
-    if ops.iter().any(|op| matches!(op, WordOp::Reg(r) if sections::is_section_key(&r.key))) {
+    if sections_touched {
         sections::project(st, doc)?;
+    }
+    if full {
+        sync_stories(st, doc)?;
     }
     Ok(())
 }
 
+/// 한 스토리의 글 편집(`delta`)을 이미 적용한 상태 `st`에서 그 스토리의 바뀐 문단만 문서에 다시 투영한다.
+/// 할 수 없으면(칸 글, 표가 낀 구간, 모르는 스토리) `None`: 부른 쪽이 전체를 다시 투영한다.
+fn incremental(st: &WordDoc, doc: &mut Document, key: &str, delta: &craft_collab_ot::text::Delta) -> Option<()> {
+    use craft_collab_ot::text::Op;
+    let revs = Revs::of_doc(doc);
+    let blocks: &mut Blocks = if key == "body" {
+        &mut doc.body
+    } else {
+        let id: u32 = key.strip_prefix("part:")?.parse().ok()?;
+        &mut doc.parts.get_mut(&id)?.blocks
+    };
+    // 바뀐 구간(편집 전 좌표)과 길이 변화.
+    let (mut pos, mut lo, mut hi) = (0usize, usize::MAX, 0usize);
+    let mut d: isize = 0;
+    for op in delta.ops() {
+        match op {
+            Op::Retain { n, attrs } => {
+                if attrs.is_some() {
+                    lo = lo.min(pos);
+                    hi = hi.max(pos + n);
+                }
+                pos += n;
+            }
+            Op::Insert { ins, .. } => {
+                lo = lo.min(pos);
+                hi = hi.max(pos);
+                d += ins.len() as isize;
+            }
+            Op::Delete(n) => {
+                lo = lo.min(pos);
+                hi = hi.max(pos + n);
+                pos += n;
+                d -= *n as isize;
+            }
+        }
+    }
+    if lo == usize::MAX {
+        return Some(());
+    }
+    // 편집 뒤 스토리의 블록 경계(delta_to_blocks와 같은 규칙). 문서의 블록은 위치를 믿지 않고 개수로만 맞춘다.
+    let story = st.text.0.get(key)?;
+    let spans = block_spans(story)?;
+    let n = spans.len();
+    if n == 0 {
+        return None;
+    }
+    let hi_new = usize::try_from(hi as isize + d).ok()?.max(lo);
+    let find = |p: usize| spans.iter().position(|&(s, e, _)| s <= p && p < e).unwrap_or(n - 1);
+    // 앞뒤 한 블록씩 넓힌다(표 앞 글의 단락 닫힘처럼 이웃에 달린 규칙 때문).
+    let bi = find(lo).saturating_sub(1);
+    let bj = (find(hi_new) + 1).min(n - 1);
+    let tail = n - 1 - bj;
+    if blocks.len() < bi + tail || spans[bi..=bj].iter().any(|s| s.2) {
+        return None;
+    }
+    let old_end = blocks.len() - tail;
+    if blocks[bi..old_end].iter().any(|b| matches!(&**b, wordcraft_doc::Block::Table(_))) {
+        return None;
+    }
+    let slice = story.slice(spans[bi].0, spans[bj].1);
+    let new = crate::story::delta_to_blocks(&slice, &mut |_| Err(StoryError::Bad("표".into())), &revs).ok()?;
+    let new = reuse(&blocks[bi..old_end].to_vec(), new);
+    blocks.splice(bi..old_end, new);
+    Some(())
+}
+
+/// 스토리 delta의 블록별 `(시작, 끝, 표인가)`. `delta_to_blocks`와 같은 규칙으로 끊는다.
+/// 표 id가 겹치면(그쪽이 하나를 버린다) `None`.
+fn block_spans(d: &craft_collab_ot::text::Delta) -> Option<Vec<(usize, usize, bool)>> {
+    use craft_collab_ot::text::{Insert, Op};
+    let (mut out, mut seen) = (Vec::new(), std::collections::BTreeSet::new());
+    let (mut pos, mut start, mut dirty) = (0usize, 0usize, false);
+    for op in d.ops() {
+        let Op::Insert { ins, .. } = op else { return None };
+        let end = pos + ins.len();
+        match ins {
+            Insert::Text(_) => dirty = true,
+            Insert::Embed(v) if v.get("p").is_some() => {
+                out.push((start, end, false));
+                start = end;
+                dirty = false;
+            }
+            Insert::Embed(v) if v.get("table").is_some() => {
+                if !seen.insert(v["table"].as_u64()?) {
+                    return None;
+                }
+                if dirty {
+                    out.push((start, pos, false));
+                }
+                out.push((pos, end, true));
+                start = end;
+                dirty = false;
+            }
+            Insert::Embed(_) => dirty = true,
+        }
+        pos = end;
+    }
+    if dirty {
+        out.push((start, pos, false));
+    }
+    Some(out)
+}
+
 /// 상태 -> 문서 전체.
 pub fn sync_document(st: &WordDoc, doc: &mut Document) -> Result<(), StoryError> {
-    sync_stories(st, doc)?;
-    sections::project(st, doc)
+    // 변경 추적 목록이 먼저다: 스토리의 표지가 가리킬 위치가 거기서 정해진다.
+    sections::project(st, doc)?;
+    sync_stories(st, doc)
 }
 
 /// 상태 -> 문서의 스토리들. 부분 스토리는 상태의 `part:<id>` 레지스터가 있는 것만 존재한다.
 fn sync_stories(st: &WordDoc, doc: &mut Document) -> Result<(), StoryError> {
-    let body = project_story(st, "body")?;
+    let revs = Revs::of_doc(doc);
+    let body = project_story_with(st, "body", &revs)?;
     if body != doc.body {
         doc.body = reuse(&doc.body, body);
     }
@@ -121,7 +281,7 @@ fn sync_stories(st: &WordDoc, doc: &mut Document) -> Result<(), StoryError> {
     for id in want {
         let key = part_key(id);
         let meta = st.reg.0.get(&key).cloned().unwrap_or(Value::Null);
-        let blocks = project_story(st, &key)?;
+        let blocks = project_story_with(st, &key, &revs)?;
         let p = doc.parts.entry(id).or_default();
         p.kind = serde_json::from_value(meta.get("kind").cloned().unwrap_or(Value::Null))
             .map_err(|e| StoryError::Bad(e.to_string()))?;
@@ -137,8 +297,12 @@ fn sync_stories(st: &WordDoc, doc: &mut Document) -> Result<(), StoryError> {
 /// 저장본을 다시 열어도 표·행·열 id가 그대로이게 하는 id 표. `live`는 저장본의 바탕이 된 확정 상태, `doc`은 그것을
 /// 투영해 저장한 문서. 돌려주는 목록의 `k`번째 값은 `state_of(doc)`가 `k+1`번째로 뽑는 id에 대응하는 `live`의 id다.
 pub fn id_table(live: &WordDoc, doc: &Document) -> Result<Vec<u64>, String> {
-    let fresh = state_of(doc)?;
+    // 저장본을 다시 열면 변경 추적 번호는 없다(저장하지 않는다): 번호 없는 문서로 다시 뽑아야 같은 번호를 얻는다.
+    let mut bare = doc.clone();
+    bare.revisions.iter_mut().for_each(|r| r.id = 0);
+    let fresh = state_of(&bare)?;
     let mut map = std::collections::BTreeMap::new();
+    pair_revisions(live, &fresh, &mut map);
     pair_story(live, &fresh, "body", "body", &mut map);
     for id in doc.parts.keys() {
         let key = part_key(*id);
@@ -147,6 +311,17 @@ pub fn id_table(live: &WordDoc, doc: &Document) -> Result<Vec<u64>, String> {
     let max = map.keys().next_back().copied().unwrap_or(0).max(fresh_max(&fresh));
     // 짝이 없는 id(상태에 없는 것)는 겹치지 않는 값으로 채운다.
     Ok((1..=max).map(|k| map.get(&k).copied().unwrap_or((1 << 40) + k)).collect())
+}
+
+/// 두 상태에서 내용이 같은 변경 추적끼리 짝지어 `fresh 번호 -> live 번호`로 적는다.
+fn pair_revisions(live: &WordDoc, fresh: &WordDoc, map: &mut std::collections::BTreeMap<u64, u64>) {
+    let mut free: Vec<(u64, Value)> = live.reg_map("rv:").into_iter().filter_map(|(k, v)| Some((k.parse().ok()?, v))).collect();
+    for (k, v) in fresh.reg_map("rv:") {
+        let Ok(f) = k.parse::<u64>() else { continue };
+        if let Some(i) = free.iter().position(|(_, l)| *l == v) {
+            map.insert(f, free.remove(i).0);
+        }
+    }
 }
 
 fn fresh_max(st: &WordDoc) -> u64 {
@@ -217,7 +392,12 @@ mod tests {
     fn assert_projects(st: &WordDoc, doc: &Document) {
         let mut out = Document::default();
         sync_document(st, &mut out).unwrap();
-        assert_eq!(out.body, doc.body);
+        if out.body != doc.body {
+            let i = out.body.iter().zip(doc.body.iter()).position(|(a, b)| a != b).unwrap_or(0);
+            let (a, b) = (serde_json::to_string(&out.body[i]).unwrap(), serde_json::to_string(&doc.body[i]).unwrap());
+            let k = a.bytes().zip(b.bytes()).position(|(x, y)| x != y).unwrap_or(0);
+            panic!("블록 {i} 차이 위치 {k}\n투영 {}\n원본 {}", &a[k.saturating_sub(80)..(k + 80).min(a.len())], &b[k.saturating_sub(80)..(k + 80).min(b.len())]);
+        }
         assert_eq!(out.parts, doc.parts);
     }
 

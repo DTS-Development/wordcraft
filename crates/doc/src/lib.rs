@@ -94,6 +94,48 @@ pub fn free_id(largest: Option<u32>, used: impl Iterator<Item = u32>, min: u32) 
     Some(want)
 }
 
+/// Where new part, list and comment ids come from. Alone, nothing: ids are [`free_id`]s. While the
+/// document is edited together with others, the editor plugs in the ids the server leased to this
+/// connection, so two people adding a comment at once never pick the same id.
+#[derive(Clone, Default)]
+pub struct IdSource(Option<Arc<dyn Fn() -> Option<u64> + Send + Sync>>);
+
+impl IdSource {
+    pub fn new(next: impl Fn() -> Option<u64> + Send + Sync + 'static) -> Self {
+        IdSource(Some(Arc::new(next)))
+    }
+    /// A leased id (`min` or more, not in `used`) that fits a `u32`; otherwise the [`free_id`].
+    pub fn pick(&self, largest: Option<u32>, used: impl Iterator<Item = u32>, min: u32) -> Option<u32> {
+        let used: Vec<u32> = used.collect();
+        if let Some(next) = &self.0 {
+            // A leased id that is already in use (a file's own ids) is skipped, a few tries at most.
+            for _ in 0..64 {
+                let Some(n) = next() else { break };
+                if let Ok(n) = u32::try_from(n)
+                    && n >= min
+                    && !used.contains(&n)
+                {
+                    return Some(n);
+                }
+            }
+        }
+        free_id(largest, used.into_iter(), min)
+    }
+}
+
+impl std::fmt::Debug for IdSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "IdSource({})", if self.0.is_some() { "leased" } else { "none" })
+    }
+}
+
+/// Always equal: which ids a document draws from is not part of its content.
+impl PartialEq for IdSource {
+    fn eq(&self, _: &IdSource) -> bool {
+        true
+    }
+}
+
 /// A block in a story. (Blocks are always behind an `Arc`, so the size difference is fine.)
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -379,11 +421,15 @@ pub struct Revision {
     /// insertion or deletion.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub move_name: Option<String>,
+    /// The number that names this change across editors (leased from the server while editing
+    /// together; 0 until then). The runs still point at the change by its index in the list. Not saved.
+    #[serde(skip)]
+    pub id: u64,
 }
 
 impl Revision {
     pub fn new(kind: RevisionKind, author: impl Into<String>, date: impl Into<String>) -> Revision {
-        Revision { kind, author: author.into(), date: date.into(), move_name: None }
+        Revision { kind, author: author.into(), date: date.into(), move_name: None, id: 0 }
     }
 }
 
@@ -731,6 +777,9 @@ pub struct Document {
     /// The document's own building blocks (its glossary document), in file order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub glossary: Vec<BuildingBlock>,
+    /// Ids for new parts, lists and comments while editing together (see [`IdSource`]). Not saved.
+    #[serde(skip)]
+    pub id_source: IdSource,
 }
 
 impl Default for Document {
@@ -759,6 +808,7 @@ impl Document {
             media: BTreeMap::new(),
             passthrough: BTreeMap::new(),
             glossary: Vec::new(),
+            id_source: IdSource::default(),
         }
     }
 
@@ -1048,7 +1098,7 @@ impl Document {
 
     /// [`Document::add_part`], or an error, adding nothing, when every part id is taken.
     pub fn try_add_part(&mut self, kind: PartKind, blocks: Blocks) -> Result<u32> {
-        let id = free_id(self.parts.keys().next_back().copied(), self.parts.keys().copied(), 1)
+        let id = self.id_source.pick(self.parts.keys().next_back().copied(), self.parts.keys().copied(), 1)
             .ok_or_else(|| DocError::Invalid("no free part id".into()))?;
         let mut part = Part { kind, blocks, body: TextBody::default() };
         if part.blocks.is_empty() {

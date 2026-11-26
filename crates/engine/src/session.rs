@@ -1135,14 +1135,18 @@ impl Session {
     /// Start simultaneous editing on the open document (`rev` = the saved revision it was opened at,
     /// `last_seq` = the host's last confirmed sequence number for this client).
     pub fn enable_sync(&mut self, rev: u64, last_seq: u64) -> Result<(), String> {
-        self.sync = Some(wordcraft_collab::WordSync::open(&self.doc, rev, last_seq)?);
+        let sync = wordcraft_collab::WordSync::open(&self.doc, rev, last_seq)?;
+        sync.attach(&mut self.doc);
+        self.sync = Some(sync);
         Ok(())
     }
 
     /// [`Self::enable_sync`] for a document the host reopened from a snapshot, with the ids the
     /// snapshot's tables had ([`wordcraft_collab::id_table`]).
     pub fn enable_sync_with_ids(&mut self, rev: u64, last_seq: u64, ids: &[u64]) -> Result<(), String> {
-        self.sync = Some(wordcraft_collab::WordSync::open_with_ids(&self.doc, rev, last_seq, ids)?);
+        let sync = wordcraft_collab::WordSync::open_with_ids(&self.doc, rev, last_seq, ids)?;
+        sync.attach(&mut self.doc);
+        self.sync = Some(sync);
         Ok(())
     }
 
@@ -1172,6 +1176,7 @@ impl Session {
     /// onto it, its unconfirmed text edits laid over the new document. Returns how many edits could not be.
     pub fn sync_reset(&mut self, mut old: wordcraft_collab::WordSync, rev: u64, table: Option<&[u64]>) -> Result<usize, wordcraft_collab::SyncError> {
         let lost = old.reset(&mut self.doc, rev, table)?;
+        old.attach(&mut self.doc);
         self.sync = Some(old);
         self.sync_old = None;
         self.rev = self.rev.wrapping_add(1);
@@ -1531,7 +1536,7 @@ impl Session {
                     let steps_before = before_doc.as_ref().map(|b| (b.2.len() as u64) + b.5);
                     let mut sync_err = None;
                     if self.run_depth == 1 && !handled && let (Some(sync), Some((before, ..))) = (self.sync.as_mut(), &before_doc) {
-                        match sync.local_edit(before, &self.doc) {
+                        match sync.local_edit(before, &mut self.doc) {
                             Ok(inv) if !inv.is_empty() => {
                                 // A new undo step owns the inverse; a joined one (typing) takes it in front.
                                 let new_step = Some(self.history.len() as u64 + self.undo_evicted) != steps_before;

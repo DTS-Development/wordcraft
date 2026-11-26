@@ -16,36 +16,64 @@ use wordcraft_doc::{Document, Pos};
 use crate::ops::{apply_ops, diff_docs, state_of, state_with_ids, sync_document};
 use crate::state::{IdGen, WordDoc, WordOp};
 
-/// 서버가 연결마다 준 id 구간 `[from, from + count)`.
+/// 서버가 연결마다 준 id 구간 `[from, from + count)`. 복제하면 같은 구간을 함께 쓴다(문서가 새 part·주석 id를
+/// 같은 구간에서 뽑게 하려고: `IdSource`).
+#[derive(Default, Debug, Clone)]
+pub struct IdPool(std::sync::Arc<std::sync::Mutex<PoolInner>>);
+
 #[derive(Default, Debug)]
-pub struct IdPool {
+struct PoolInner {
     ranges: VecDeque<(u64, u64)>,
     /// 구간이 모자라 id를 못 내준 적이 있다(그 편집의 op는 버려야 한다).
     exhausted: bool,
 }
 
 impl IdPool {
+    fn lock(&self) -> std::sync::MutexGuard<'_, PoolInner> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
     pub fn add_lease(&mut self, from: u64, count: u64) {
         if count > 0 {
-            self.ranges.push_back((from, from + count));
+            self.lock().ranges.push_back((from, from + count));
         }
     }
     pub fn available(&self) -> u64 {
-        self.ranges.iter().map(|(a, b)| b - a).sum()
+        self.lock().ranges.iter().map(|(a, b)| b - a).sum()
+    }
+    /// 다음 id. 모자라면 `None`(`exhausted`는 건드리지 않는다).
+    pub fn take(&self) -> Option<u64> {
+        let mut p = self.lock();
+        while let Some((a, b)) = p.ranges.front_mut() {
+            if *a < *b {
+                *a += 1;
+                return Some(*a - 1);
+            }
+            p.ranges.pop_front();
+        }
+        None
+    }
+    /// 문서가 새 part·목록·주석 id를 이 구간에서 뽑게 하는 원천.
+    pub fn source(&self) -> wordcraft_doc::IdSource {
+        let pool = self.clone();
+        wordcraft_doc::IdSource::new(move || pool.take())
+    }
+    fn reset_exhausted(&self) {
+        self.lock().exhausted = false;
+    }
+    fn is_exhausted(&self) -> bool {
+        self.lock().exhausted
     }
 }
 
 impl IdGen for IdPool {
     fn next_id(&mut self) -> u64 {
-        while let Some((a, b)) = self.ranges.front_mut() {
-            if *a < *b {
-                *a += 1;
-                return *a - 1;
+        match self.take() {
+            Some(n) => n,
+            None => {
+                self.lock().exhausted = true;
+                0
             }
-            self.ranges.pop_front();
         }
-        self.exhausted = true;
-        0
     }
 }
 
@@ -95,6 +123,19 @@ impl WordSync {
         Ok(WordSync { client: SyncClient::new(rev, last_seq), confirmed: st.clone(), local: st, ids: IdPool::default() })
     }
 
+    /// 이 동기화를 문서에 연결한다: 새 part·목록·주석 id를 빌린 id 구간에서 뽑게 하고, 방금 연 문서의 변경 추적에
+    /// 상태가 정한 번호를 적는다(문서를 연 직후 한 번, 또는 다시 연 문서에).
+    pub fn attach(&self, doc: &mut Document) {
+        doc.id_source = self.ids.source();
+        doc.numbering.id_source = doc.id_source.clone();
+        let ids = crate::revs::Revs::of_state(&self.local);
+        if ids.ids().len() == doc.revisions.len() {
+            for (r, id) in doc.revisions.iter_mut().zip(ids.ids()) {
+                r.id = *id;
+            }
+        }
+    }
+
     pub fn rev(&self) -> u64 {
         self.client.rev()
     }
@@ -125,10 +166,14 @@ impl WordSync {
 
     /// 로컬 편집 한 번(엔진 문서 `before` -> `after`)을 op로 뽑아 쌓는다. 바뀐 게 없으면 아무 일도 없다.
     /// 돌려주는 값: 이 편집을 되돌리는 op 열(편집 직후 상태에 적용한다).
-    pub fn local_edit(&mut self, before: &Document, after: &Document) -> Result<Vec<WordOp>, SyncError> {
-        self.ids.exhausted = false;
+    pub fn local_edit(&mut self, before: &Document, after: &mut Document) -> Result<Vec<WordOp>, SyncError> {
+        self.ids.reset_exhausted();
+        // 새로 생긴 변경 추적은 이 연결이 빌린 id 구간에서 번호를 받는다(문서에 적어 두어 다음 편집이 같은 번호를 쓴다).
+        for r in after.revisions.iter_mut().filter(|r| r.id == 0) {
+            r.id = self.ids.take().ok_or(SyncError::IdsExhausted)?;
+        }
         let ops = diff_docs(&self.local, before, after, &mut self.ids).map_err(SyncError::Diverged)?;
-        if self.ids.exhausted {
+        if self.ids.is_exhausted() {
             return Err(SyncError::IdsExhausted);
         }
         let mut inverse = Vec::new();
@@ -301,9 +346,39 @@ mod tests {
         blocks[i] = Arc::new(Block::Para(p));
     }
 
+    /// 본문 단락들에서 변경 추적 `idx`를 가리키는 표지를 뗀다.
+    fn clear_marks(blocks: &mut [Arc<Block>], idx: u32) {
+        for b in blocks.iter_mut() {
+            if let Block::Para(p) = Arc::make_mut(b) {
+                for r in p.runs.iter_mut() {
+                    if r.props.ins == Some(idx) {
+                        r.props.ins = None;
+                    }
+                    if r.props.del == Some(idx) {
+                        r.props.del = None;
+                    }
+                }
+            }
+        }
+    }
+
     /// 문서를 무작위로 한 번 고친다(본문 글·표 칸 글·행 삽입/삭제·단락 추가/삭제).
     fn random_edit(r: &mut Rng, doc: &mut Document) {
-        match r.below(20) {
+        match r.below(22) {
+            20 => {
+                // 새 주석: 주석 본문 part와 주석 id를 모두 이 연결이 빌린 id에서 받는다(동시에 만들어도 안 겹친다).
+                let part = doc.add_part(wordcraft_doc::PartKind::Comment, vec![para("주석")]);
+                let id = doc.id_source.pick(doc.comments.keys().next_back().copied(), doc.comments.keys().copied(), 0).unwrap();
+                doc.comments.insert(id, wordcraft_doc::Comment { author: format!("저자{}", r.below(3)), part, ..Default::default() });
+            }
+            21 => {
+                // 마지막 주석(과 본문 part)을 지운다.
+                if let Some((&id, c)) = doc.comments.iter().next_back() {
+                    let part = c.part;
+                    doc.comments.remove(&id);
+                    doc.parts.remove(&part);
+                }
+            }
             14 => {
                 let n = doc.styles.styles.len();
                 if n > 0 {
@@ -320,9 +395,24 @@ mod tests {
             }
             17 => {
                 if r.below(3) == 0 {
-                    doc.revisions.pop();
+                    // 마지막 변경 추적을 지운다: 글이 그것을 가리키던 표지도 뗀다.
+                    if let Some(last) = doc.revisions.len().checked_sub(1) {
+                        doc.revisions.pop();
+                        clear_marks(&mut doc.body, last as u32);
+                    }
                 } else {
+                    // 새 추적 삽입: 본문 어느 단락의 첫 구간이 그것을 가리킨다.
                     doc.revisions.push(wordcraft_doc::Revision::new(wordcraft_doc::RevisionKind::Insert, "x", format!("d{}", r.below(3))));
+                    let idx = (doc.revisions.len() - 1) as u32;
+                    let paras: Vec<usize> = (0..doc.body.len()).filter(|i| matches!(&*doc.body[*i], Block::Para(_))).collect();
+                    if !paras.is_empty() {
+                        let i = paras[r.below(paras.len())];
+                        if let Block::Para(p) = Arc::make_mut(&mut doc.body[i])
+                            && let Some(run) = p.runs.first_mut()
+                        {
+                            run.props.ins = Some(idx);
+                        }
+                    }
                 }
             }
             18 => doc.core.title = format!("제목{}", r.below(4)),
@@ -524,7 +614,9 @@ mod tests {
             .map(|i| {
                 let mut sync = WordSync::open(&init, 0, 0).unwrap();
                 sync.ids.add_lease((i as u64 + 1) * 1_000_000, 1_000_000);
-                Site { sync, doc: init.clone() }
+                let mut doc = init.clone();
+                sync.attach(&mut doc);
+                Site { sync, doc }
             })
             .collect();
         let mut log: u64 = 0;
@@ -554,8 +646,8 @@ mod tests {
                     let before = ss[c].doc.clone();
                     random_edit(&mut r, &mut ss[c].doc);
                     assert_rect(&ss[c].doc, &format!("seed {seed} 생성기 site {c}"));
-                    let after = ss[c].doc.clone();
-                    ss[c].sync.local_edit(&before, &after).unwrap();
+                    let site = &mut ss[c];
+                    site.sync.local_edit(&before, &mut site.doc).unwrap();
                 }
                 1 => {
                     let (base, ops, _) = up[c].pop_front().unwrap();
@@ -583,12 +675,15 @@ mod tests {
             assert!(!s.sync.has_pending(), "seed {seed} site {i} 미확정이 남음");
             assert_eq!(s.sync.confirmed_state().canon(), first, "seed {seed} site {i} 확정 상태가 다름");
             assert_eq!(s.sync.local_state().canon(), first, "seed {seed} site {i} 로컬 != 확정");
-            assert_eq!(s.doc.body, ss[0].doc.body, "seed {seed} site {i} 본문이 다름");
+            // 변경 추적 표지는 위치라서 편집기마다 다를 수 있다: 번호로 바꿔 견준다.
+            let by_ids = |d: &Document| crate::story::blocks_to_delta(&d.body, &mut |k, _| k as u64, &crate::revs::Revs::of_doc(d));
+            assert_eq!(by_ids(&s.doc), by_ids(&ss[0].doc), "seed {seed} site {i} 본문이 다름");
             assert_rect(&s.doc, &format!("seed {seed} site {i}"));
             // 상태를 투영하면 문서와 같다(불변식).
-            let mut proj = Document::default();
+            let mut proj = s.doc.clone();
             sync_document(s.sync.local_state(), &mut proj).unwrap();
             assert_eq!(proj.body, s.doc.body, "seed {seed} site {i} 투영 != 문서");
+            assert_eq!(proj.parts, s.doc.parts, "seed {seed} site {i} part 투영");
             assert_eq!(proj.comments, s.doc.comments, "seed {seed} site {i} 주석 투영");
             assert_eq!(proj.revisions, s.doc.revisions, "seed {seed} site {i} 변경 추적 투영");
             assert_eq!(proj.settings, s.doc.settings, "seed {seed} site {i} 설정 투영");
@@ -601,7 +696,14 @@ mod tests {
             };
             assert_eq!(by_id(&s.doc), by_id(&ss[0].doc), "seed {seed} site {i} 스타일이 다름");
             assert_eq!(s.doc.comments, ss[0].doc.comments, "seed {seed} site {i} 주석이 다름");
-            assert_eq!(s.doc.revisions, ss[0].doc.revisions, "seed {seed} site {i} 변경 추적이 다름");
+            let by_rid = |d: &Document| {
+                let mut v = d.revisions.clone();
+                v.sort_by_key(|r| r.id);
+                v
+            };
+            assert_eq!(by_rid(&s.doc), by_rid(&ss[0].doc), "seed {seed} site {i} 변경 추적이 다름");
+            assert!(s.doc.revisions.iter().all(|r| r.id != 0), "seed {seed} site {i} 번호 없는 변경 추적");
+            assert_eq!(s.doc.parts.keys().collect::<Vec<_>>(), ss[0].doc.parts.keys().collect::<Vec<_>>(), "seed {seed} site {i} part가 다름");
             assert_eq!(s.doc.settings, ss[0].doc.settings, "seed {seed} site {i} 설정이 다름");
         }
     }
@@ -653,7 +755,9 @@ mod tests {
         let mk = |i: u64| {
             let mut sync = WordSync::open(&init, 0, 0).unwrap();
             sync.ids.add_lease(i * 1_000_000, 1_000_000);
-            Site { sync, doc: init.clone() }
+            let mut doc = init.clone();
+            sync.attach(&mut doc);
+            Site { sync, doc }
         };
         (mk(1), mk(2))
     }
@@ -664,8 +768,8 @@ mod tests {
         let (ba, bb) = (a.doc.clone(), b.doc.clone());
         insert_col(&mut a.doc, 1, 40.0);
         insert_col(&mut b.doc, 1, 60.0);
-        a.sync.local_edit(&ba, &a.doc).unwrap();
-        b.sync.local_edit(&bb, &b.doc).unwrap();
+        a.sync.local_edit(&ba, &mut a.doc).unwrap();
+        b.sync.local_edit(&bb, &mut b.doc).unwrap();
         exchange(&mut a, &mut b);
         assert_eq!(a.doc.body, b.doc.body);
         let t = table_of(&a.doc);
@@ -680,8 +784,8 @@ mod tests {
         let (ba, bb) = (a.doc.clone(), b.doc.clone());
         delete_col(&mut a.doc, 0);
         insert_col(&mut b.doc, 1, 60.0);
-        a.sync.local_edit(&ba, &a.doc).unwrap();
-        b.sync.local_edit(&bb, &b.doc).unwrap();
+        a.sync.local_edit(&ba, &mut a.doc).unwrap();
+        b.sync.local_edit(&bb, &mut b.doc).unwrap();
         exchange(&mut a, &mut b);
         assert_eq!(a.doc.body, b.doc.body);
         let t = table_of(&a.doc);
@@ -698,8 +802,8 @@ mod tests {
         a.doc.body.insert(0, Arc::new(Block::Table(Table::new(1, 1, 50.0))));
         // B: 기존 표의 다른 칸을 고친다.
         with_table(&mut Rng(1), &mut b.doc, |_, t| t.rows[1].cells[1].blocks = vec![para("저쪽")]);
-        a.sync.local_edit(&ba, &a.doc).unwrap();
-        b.sync.local_edit(&bb, &b.doc).unwrap();
+        a.sync.local_edit(&ba, &mut a.doc).unwrap();
+        b.sync.local_edit(&bb, &mut b.doc).unwrap();
         exchange(&mut a, &mut b);
         assert_eq!(a.doc.body, b.doc.body);
         let tables: Vec<&Table> = a.doc.body.iter().filter_map(|x| if let Block::Table(t) = &**x { Some(t) } else { None }).collect();
@@ -732,15 +836,15 @@ mod tests {
         // A는 첫 단락 앞에, B는 끝 단락 뒤에 쓴다.
         let before = a.doc.clone();
         type_at(&mut a.doc, 0, 0, "A:");
-        ua.steps.push(a.sync.local_edit(&before, &a.doc).unwrap());
+        ua.steps.push(a.sync.local_edit(&before, &mut a.doc).unwrap());
         let before = b.doc.clone();
         let end = text_of(&b.doc, 2).len();
         type_at(&mut b.doc, 2, end, ":B");
-        b.sync.local_edit(&before, &b.doc).unwrap();
+        b.sync.local_edit(&before, &mut b.doc).unwrap();
         // B가 같은 단락 앞에도 쓴다(A의 되돌림 자리가 밀려야 한다).
         let before = b.doc.clone();
         type_at(&mut b.doc, 0, 0, "b>");
-        b.sync.local_edit(&before, &b.doc).unwrap();
+        b.sync.local_edit(&before, &mut b.doc).unwrap();
         // 서버 순서: A, B(끝), B(앞). 둘 다 모두 받는다.
         let (ba, bb1) = (a.sync.next_send().unwrap(), b.sync.next_send().unwrap());
         let ea = Entry { rev: 1, base: ba.base, own: false, ops: ba.ops.clone() };
@@ -771,11 +875,11 @@ mod tests {
         let before = a.doc.clone();
         insert_col(&mut a.doc, 1, 40.0);
         with_table(&mut Rng(1), &mut a.doc, |_, t| t.rows[1].cells[0].blocks = vec![para("내 칸")]);
-        a.sync.local_edit(&before, &a.doc).unwrap();
+        a.sync.local_edit(&before, &mut a.doc).unwrap();
         // B의 글이 확정되어 저장본(rev 1)에 들어갔다.
         let before = b.doc.clone();
         type_at(&mut b.doc, 0, 0, "B:");
-        b.sync.local_edit(&before, &b.doc).unwrap();
+        b.sync.local_edit(&before, &mut b.doc).unwrap();
         let bb = b.sync.next_send().unwrap();
         b.sync.receive(&Entry { rev: 1, base: bb.base, own: true, ops: bb.ops }, &mut b.doc).unwrap();
         let mut snap = start_doc();
@@ -796,6 +900,108 @@ mod tests {
         assert_eq!(b.doc.body, reopened.body);
     }
 
+    /// 변경 추적은 번호(서버가 빌려 준 id)로 이어진다: 저장본을 다시 열어도(번호는 저장되지 않는다) 내 미확정 추적
+    /// 변경이 남의 확정된 추적 변경과 섞이지 않고 각자 제 글을 가리킨다.
+    #[test]
+    fn reset_keeps_tracked_changes_apart() {
+        fn tag(d: &mut Document, para_at: usize, rev: u32, del: bool) {
+            if let Block::Para(p) = Arc::make_mut(&mut d.body[para_at])
+                && let Some(run) = p.runs.first_mut()
+            {
+                if del {
+                    run.props.del = Some(rev);
+                } else {
+                    run.props.ins = Some(rev);
+                }
+            }
+        }
+        let (mut a, mut b) = pair();
+        let before = b.doc.clone();
+        b.doc.revisions.push(wordcraft_doc::Revision::new(wordcraft_doc::RevisionKind::Insert, "B", "d1"));
+        tag(&mut b.doc, 0, 0, false);
+        b.sync.local_edit(&before, &mut b.doc).unwrap();
+        let bb = b.sync.next_send().unwrap();
+        b.sync.receive(&Entry { rev: 1, base: bb.base, own: true, ops: bb.ops }, &mut b.doc).unwrap();
+        // A는 같은 때 자기 추적 삭제를 만들었다(아직 서버에 없음).
+        let before = a.doc.clone();
+        a.doc.revisions.push(wordcraft_doc::Revision::new(wordcraft_doc::RevisionKind::Delete, "A", "d2"));
+        tag(&mut a.doc, 2, 0, true);
+        a.sync.local_edit(&before, &mut a.doc).unwrap();
+        assert!(a.doc.revisions[0].id != 0 && a.doc.revisions[0].id != b.doc.revisions[0].id, "각자 빌린 구간에서 번호를 받는다");
+        let mut snap = start_doc();
+        sync_document(b.sync.confirmed_state(), &mut snap).unwrap();
+        let table = crate::ops::id_table(b.sync.confirmed_state(), &snap).unwrap();
+        let mut reopened = snap.clone();
+        reopened.revisions.iter_mut().for_each(|r| r.id = 0);
+        let lost = a.sync.reset(&mut reopened, 1, Some(&table)).unwrap();
+        assert_eq!(lost, 0);
+        let author = |d: &Document, para_at: usize, del: bool| {
+            let Block::Para(p) = &*d.body[para_at] else { panic!() };
+            let r = p.runs[0].props.clone();
+            d.revisions[(if del { r.del } else { r.ins }).expect("표지가 남아 있다") as usize].author.clone()
+        };
+        assert_eq!(reopened.revisions.len(), 2);
+        assert_eq!(author(&reopened, 0, false), "B");
+        assert_eq!(author(&reopened, 2, true), "A");
+        // 이어 나가는 묶음이 B 쪽에도 같은 모양으로 닿는다.
+        let ba = a.sync.next_send().unwrap();
+        b.sync.receive(&Entry { rev: 2, base: ba.base, own: false, ops: ba.ops }, &mut b.doc).unwrap();
+        assert_eq!(b.doc.revisions.len(), 2);
+        assert_eq!(author(&b.doc, 2, true), "A");
+        assert_eq!(author(&b.doc, 0, false), "B");
+    }
+
+    /// 두 사람이 동시에 새 추적 변경과 주석을 만들어도 저장한 docx의 `w:id`가 문서 안에서 겹치지 않는다.
+    #[test]
+    fn docx_ids_stay_unique_after_concurrent_tracked_changes() {
+        use std::io::Read;
+        let (mut a, mut b) = pair();
+        for (site, who, para_at) in [(&mut a, "A", 0usize), (&mut b, "B", 2usize)] {
+            let before = site.doc.clone();
+            site.doc.revisions.push(wordcraft_doc::Revision::new(wordcraft_doc::RevisionKind::Insert, who, "2026-01-01T00:00:00Z"));
+            if let Block::Para(p) = Arc::make_mut(&mut site.doc.body[para_at])
+                && let Some(run) = p.runs.first_mut()
+            {
+                run.props.ins = Some((site.doc.revisions.len() - 1) as u32);
+            }
+            let part = site.doc.add_part(wordcraft_doc::PartKind::Comment, vec![para("주석")]);
+            let id = site.doc.id_source.pick(site.doc.comments.keys().next_back().copied(), site.doc.comments.keys().copied(), 0).unwrap();
+            site.doc.comments.insert(id, wordcraft_doc::Comment { author: who.into(), part, ..Default::default() });
+            site.sync.local_edit(&before, &mut site.doc).unwrap();
+        }
+        let (ea, eb) = (a.sync.next_send().unwrap(), b.sync.next_send().unwrap());
+        a.sync.receive(&Entry { rev: 1, base: ea.base, own: true, ops: ea.ops.clone() }, &mut a.doc).unwrap();
+        b.sync.receive(&Entry { rev: 1, base: ea.base, own: false, ops: ea.ops }, &mut b.doc).unwrap();
+        a.sync.receive(&Entry { rev: 2, base: eb.base, own: false, ops: eb.ops.clone() }, &mut a.doc).unwrap();
+        b.sync.receive(&Entry { rev: 2, base: eb.base, own: true, ops: eb.ops }, &mut b.doc).unwrap();
+        for site in [&a, &b] {
+            assert_eq!(site.doc.revisions.len(), 2);
+            assert_eq!(site.doc.comments.len(), 2, "동시에 만든 주석이 둘 다 남는다");
+            let bytes = wordcraft_docx::write(&site.doc).unwrap();
+            let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+            let mut xml = String::new();
+            zip.by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
+            // 변경 추적·책갈피·주석 범위가 쓰는 w:id를 모두 모은다.
+            let mut ids = Vec::new();
+            for tag in ["<w:ins ", "<w:del ", "<w:moveFrom ", "<w:moveTo ", "<w:bookmarkStart ", "<w:commentRangeStart "] {
+                for piece in xml.split(tag).skip(1) {
+                    let head = &piece[..piece.find('>').unwrap_or(piece.len())];
+                    if let Some(i) = head.find("w:id=\"") {
+                        let v = &head[i + 6..];
+                        ids.push((tag.trim(), v[..v.find('"').unwrap_or(v.len())].to_string()));
+                    }
+                }
+            }
+            assert!(ids.iter().filter(|(t, _)| *t == "<w:ins").count() >= 2, "추적 삽입이 둘 다 저장된다: {ids:?}");
+            let mut seen = std::collections::BTreeSet::new();
+            for (tag, id) in &ids {
+                if tag.starts_with("<w:ins") || tag.starts_with("<w:del") || tag.starts_with("<w:move") {
+                    assert!(seen.insert(id.clone()), "w:id {id}가 겹친다: {ids:?}");
+                }
+            }
+        }
+    }
+
     /// 남의 편집이 와도 내 캐럿은 같은 글자 곁에 남는다(앞에 글이 들어오면 밀리고, 칸의 캐럿은 열이 끼어도 같은 칸).
     #[test]
     fn caret_follows_remote_edits_even_inside_cells() {
@@ -806,7 +1012,7 @@ mod tests {
         // B: 첫 단락 앞에 글을 쓰고 표 맨 앞에 열을 넣는다.
         type_at(&mut b.doc, 0, 0, "XX");
         insert_col(&mut b.doc, 0, 30.0);
-        b.sync.local_edit(&bb, &b.doc).unwrap();
+        b.sync.local_edit(&bb, &mut b.doc).unwrap();
         let _ = ba;
         let eb = b.sync.next_send().unwrap();
         a.sync.receive_with(&Entry { rev: 1, base: eb.base, own: false, ops: eb.ops }, &mut a.doc, &mut [&mut caret, &mut in_cell]).unwrap();
@@ -815,5 +1021,43 @@ mod tests {
         assert_eq!(in_cell.off, 3);
         let Block::Table(t) = &*a.doc.body[1] else { panic!() };
         assert_eq!(t.rows[1].cells.len(), 3);
+    }
+
+    /// 큰 문서(약 300쪽)에서 원격 변경 한 번을 받는 데 걸리는 시간(`cargo test -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn remote_change_time_on_a_big_document() {
+        let init = Document {
+            body: (0..12_000).map(|i| para(&format!("문단 {i} 번째 줄입니다. 가나다라마바사 아자차카타파하 The quick brown fox jumps over the lazy dog."))).collect(),
+            ..Default::default()
+        };
+        let mk = |i: u64| {
+            let mut sync = WordSync::open(&init, 0, 0).unwrap();
+            sync.ids.add_lease(i * 1_000_000, 1_000_000);
+            let mut doc = init.clone();
+            sync.attach(&mut doc);
+            Site { sync, doc }
+        };
+        let (mut a, mut b) = (mk(1), mk(2));
+        let mut caret = Pos::body(9_000, 5);
+        let (mut best, mut best_full) = (std::time::Duration::MAX, std::time::Duration::MAX);
+        let n = 30;
+        for k in 0..n {
+            let before = b.doc.clone();
+            type_at(&mut b.doc, 100 + k, 0, "x");
+            b.sync.local_edit(&before, &mut b.doc).unwrap();
+            let eb = b.sync.next_send().unwrap();
+            b.sync.receive(&Entry { rev: k as u64 + 1, base: eb.base, own: true, ops: eb.ops.clone() }, &mut b.doc).unwrap();
+            let t = std::time::Instant::now();
+            a.sync.receive_with(&Entry { rev: k as u64 + 1, base: eb.base, own: false, ops: eb.ops }, &mut a.doc, &mut [&mut caret]).unwrap();
+            best = best.min(t.elapsed());
+            // 바꾸기 전 방식(문서 전체 다시 투영)의 비용.
+            let mut whole = a.doc.clone();
+            let t = std::time::Instant::now();
+            sync_document(a.sync.local_state(), &mut whole).unwrap();
+            best_full = best_full.min(t.elapsed());
+        }
+        eprintln!("원격 변경 1회(최소) 증분 {best:?} / 전체 투영만 {best_full:?} (문단 12000개)");
+        assert_eq!(a.doc.body, b.doc.body);
     }
 }

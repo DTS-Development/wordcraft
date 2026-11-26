@@ -13,6 +13,7 @@ use craft_collab_ot::text::{Attrs, Delta, Insert, Op};
 use serde_json::{Map, Value};
 use wordcraft_doc::props::{CharProps, ParaProps};
 use wordcraft_doc::para::OBJ;
+use crate::revs::Revs;
 use wordcraft_doc::{Block, Blocks, InlineObject, Paragraph, Run, Table};
 
 #[derive(Debug, PartialEq)]
@@ -39,11 +40,13 @@ fn obj_attrs(v: Value) -> Option<Attrs> {
     }
 }
 
-fn char_attrs(p: &CharProps) -> Option<Attrs> {
-    obj_attrs(serde_json::to_value(p).unwrap_or(Value::Null))
+fn char_attrs(p: &CharProps, revs: &Revs) -> Option<Attrs> {
+    let mut a = obj_attrs(serde_json::to_value(p).unwrap_or(Value::Null))?;
+    revs.attrs_to_ids(&mut a);
+    Some(a)
 }
 
-fn para_attrs(p: &Paragraph) -> Option<Attrs> {
+fn para_attrs(p: &Paragraph, revs: &Revs) -> Option<Attrs> {
     let mut a = obj_attrs(serde_json::to_value(&p.props).unwrap_or(Value::Null)).unwrap_or_default();
     if !p.mark.is_empty() {
         a.insert(K_MARK.into(), serde_json::to_value(&p.mark).unwrap_or(Value::Null));
@@ -51,16 +54,17 @@ fn para_attrs(p: &Paragraph) -> Option<Attrs> {
     if let Some(s) = &p.section {
         a.insert(K_SECTION.into(), serde_json::to_value(s).unwrap_or(Value::Null));
     }
+    revs.attrs_to_ids(&mut a);
     (!a.is_empty()).then_some(a)
 }
 
 /// 스토리(블록 목록)를 Delta로. 표는 `table_id(k, 표)`가 정한 id의 embed가 된다(k = 이 스토리의 k번째 표).
-pub fn blocks_to_delta(blocks: &[Arc<Block>], table_id: &mut dyn FnMut(usize, &Table) -> u64) -> Delta {
+pub fn blocks_to_delta(blocks: &[Arc<Block>], table_id: &mut dyn FnMut(usize, &Table) -> u64, revs: &Revs) -> Delta {
     let mut d = Delta::new();
     let mut k = 0usize;
     for b in blocks {
         match &**b {
-            Block::Para(p) => push_para(&mut d, p),
+            Block::Para(p) => push_para(&mut d, p, revs),
             Block::Table(t) => {
                 let id = table_id(k, t);
                 k += 1;
@@ -85,11 +89,11 @@ pub fn table_ids(d: &Delta) -> Vec<u64> {
         .collect()
 }
 
-fn push_para(d: &mut Delta, p: &Paragraph) {
+fn push_para(d: &mut Delta, p: &Paragraph, revs: &Revs) {
     let mut start = 0usize;
     let mut objs = p.objects.iter();
     for r in &p.runs {
-        let attrs = char_attrs(&r.props);
+        let attrs = char_attrs(&r.props, revs);
         let seg = p.text.get(start..start + r.len).unwrap_or("");
         let mut rest = seg;
         while !rest.is_empty() {
@@ -114,18 +118,20 @@ fn push_para(d: &mut Delta, p: &Paragraph) {
         }
         start += r.len;
     }
-    d.push(Op::Insert { ins: Insert::Embed(serde_json::json!({ "p": 1 })), attrs: para_attrs(p) });
+    d.push(Op::Insert { ins: Insert::Embed(serde_json::json!({ "p": 1 })), attrs: para_attrs(p, revs) });
 }
 
-fn from_attrs<T: serde::de::DeserializeOwned + Default>(a: Option<&Attrs>) -> Result<T, StoryError> {
+fn from_attrs<T: serde::de::DeserializeOwned + Default>(a: Option<&Attrs>, revs: &Revs) -> Result<T, StoryError> {
     let Some(a) = a else { return Ok(T::default()) };
-    let m: Map<String, Value> = a.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut a = a.clone();
+    revs.attrs_to_index(&mut a);
+    let m: Map<String, Value> = a.into_iter().collect();
     serde_json::from_value(Value::Object(m)).map_err(|e| StoryError::Bad(e.to_string()))
 }
 
 /// Delta(삽입만 있는 문서)를 블록 목록으로.
 /// `table(id)`는 표 맵에서 그 id의 표를 만들어 준다.
-pub fn delta_to_blocks(d: &Delta, table: &mut dyn FnMut(u64) -> Result<Table, StoryError>) -> Result<Blocks, StoryError> {
+pub fn delta_to_blocks(d: &Delta, table: &mut dyn FnMut(u64) -> Result<Table, StoryError>, revs: &Revs) -> Result<Blocks, StoryError> {
     let mut out: Blocks = Vec::new();
     let mut cur = Paragraph::new();
     let mut dirty = false;
@@ -136,7 +142,7 @@ pub fn delta_to_blocks(d: &Delta, table: &mut dyn FnMut(u64) -> Result<Table, St
         };
         match ins {
             Insert::Text(s) => {
-                let props: CharProps = from_attrs(attrs.as_ref())?;
+                let props: CharProps = from_attrs(attrs.as_ref(), revs)?;
                 add_run(&mut cur, s, props);
                 dirty = true;
             }
@@ -144,7 +150,7 @@ pub fn delta_to_blocks(d: &Delta, table: &mut dyn FnMut(u64) -> Result<Table, St
                 if let Some(o) = v.get("obj") {
                     let obj: InlineObject =
                         serde_json::from_value(o.clone()).map_err(|e| StoryError::Bad(e.to_string()))?;
-                    let props: CharProps = from_attrs(attrs.as_ref())?;
+                    let props: CharProps = from_attrs(attrs.as_ref(), revs)?;
                     cur.objects.push(obj);
                     add_run(&mut cur, &OBJ.to_string(), props);
                     dirty = true;
@@ -152,11 +158,13 @@ pub fn delta_to_blocks(d: &Delta, table: &mut dyn FnMut(u64) -> Result<Table, St
                     let mut a = attrs.clone().unwrap_or_default();
                     let mark = a.remove(K_MARK);
                     let section = a.remove(K_SECTION);
-                    cur.props = from_attrs::<ParaProps>((!a.is_empty()).then_some(&a))?;
-                    if let Some(m) = mark {
+                    cur.props = from_attrs::<ParaProps>((!a.is_empty()).then_some(&a), revs)?;
+                    if let Some(mut m) = mark {
+                        revs.to_index(&mut m);
                         cur.mark = serde_json::from_value(m).map_err(|e| StoryError::Bad(e.to_string()))?;
                     }
-                    if let Some(s) = section {
+                    if let Some(mut s) = section {
+                        revs.to_index(&mut s);
                         cur.section =
                             Some(serde_json::from_value(s).map_err(|e| StoryError::Bad(e.to_string()))?);
                     }
@@ -202,7 +210,7 @@ mod tests {
         Err(StoryError::Bad("표 없음".into()))
     }
     fn to_delta(b: &Blocks) -> Delta {
-        blocks_to_delta(b, &mut |k, _| k as u64)
+        blocks_to_delta(b, &mut |k, _| k as u64, &Revs::default())
     }
 
     #[test]
@@ -210,14 +218,14 @@ mod tests {
         let mut p = Paragraph::with_text("안녕 é😀\n줄바꿈", CharProps::default());
         p.props.align = Some(wordcraft_doc::props::Align::Center);
         let blocks: Blocks = vec![Arc::new(Block::Para(p)), Arc::new(Block::Para(Paragraph::new()))];
-        assert_eq!(delta_to_blocks(&to_delta(&blocks), &mut no_tables).unwrap(), blocks);
+        assert_eq!(delta_to_blocks(&to_delta(&blocks), &mut no_tables, &Revs::default()).unwrap(), blocks);
     }
 
     #[test]
     fn text_without_terminator_becomes_a_paragraph() {
         // 동시 편집이 단락 끝을 지워도 투영은 항상 된다(글은 끝이나 표 앞에서 단락으로 닫힌다).
         let d = Delta::new().insert("abc", None);
-        let b = delta_to_blocks(&d, &mut no_tables).unwrap();
+        let b = delta_to_blocks(&d, &mut no_tables, &Revs::default()).unwrap();
         assert_eq!(b.len(), 1);
         assert!(matches!(&*b[0], Block::Para(p) if p.text == "abc"));
     }

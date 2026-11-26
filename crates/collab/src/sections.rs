@@ -1,7 +1,8 @@
 //! 본문 밖의 문서 정보(스타일·번호·주석·변경 추적·설정·속성·출처·사용자 속성)를 키별 레지스터로 동기화한다.
 //!
 //! 키: `sty:<id>`(스타일, `sty:$d`는 문서 기본값), `abs:<id>`·`num:<id>`(번호 정의), `cm:<id>`(주석),
-//! `set:<필드>`·`core:<필드>`(설정·문서 속성, 필드마다 따로), `rv:<8자리 번호>`·`src:`·`cp:`(번호로 늘어놓는 목록).
+//! `set:<필드>`·`core:<필드>`(설정·문서 속성, 필드마다 따로), `rv:<20자리 번호>`(변경 추적, 번호는 서버가 빌려 준 id),
+//! `src:`·`cp:`(위치 번호로 늘어놓는 목록).
 //! 같은 키를 동시에 고치면 서버 순서가 뒤인 쪽이 이긴다(키별 LWW). 목록은 번호가 키라서 한가운데 삽입·삭제가
 //! 동시에 일어나면 뒤쪽 항목이 한쪽 값으로 정리된다(수렴은 한다).
 
@@ -12,6 +13,7 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use wordcraft_doc::Document;
 
+use crate::revs::Revs;
 use crate::state::{WordDoc, WordOp};
 use crate::story::StoryError;
 
@@ -42,7 +44,7 @@ fn listed<T: Serialize>(prefix: &str, items: &[T], out: &mut BTreeMap<String, Va
 }
 
 /// 문서의 이 영역들을 키 -> 값으로 편다.
-fn maps(doc: &Document) -> BTreeMap<String, Value> {
+fn maps(doc: &Document, revs: &Revs) -> BTreeMap<String, Value> {
     let mut m = BTreeMap::new();
     m.insert(
         "sty:$d".into(),
@@ -62,14 +64,16 @@ fn maps(doc: &Document) -> BTreeMap<String, Value> {
     }
     fields("set:", &doc.settings, &mut m);
     fields("core:", &doc.core, &mut m);
-    listed("rv:", &doc.revisions, &mut m);
+    for (r, id) in doc.revisions.iter().zip(revs.ids()) {
+        m.insert(crate::revs::key_of(*id), val(r));
+    }
     listed("src:", &doc.sources, &mut m);
     listed(CP, &doc.custom_props, &mut m);
     m
 }
 
 /// 편집 전후의 차이. `full`이면 `before`가 비어 있다고 보고 모두 낸다(처음 상태 만들기).
-pub fn diff(before: &Document, after: &Document, full: bool, out: &mut Vec<WordOp>) {
+pub fn diff(before: &Document, after: &Document, full: bool, (rb, ra): (&Revs, &Revs), out: &mut Vec<WordOp>) {
     // 바뀐 영역만 펴서 비교한다(편집마다 스타일 전부를 직렬화하지 않는다).
     let same = !full
         && before.styles == after.styles
@@ -83,8 +87,8 @@ pub fn diff(before: &Document, after: &Document, full: bool, out: &mut Vec<WordO
     if same {
         return;
     }
-    let old = if full { BTreeMap::new() } else { maps(before) };
-    let new = maps(after);
+    let old = if full { BTreeMap::new() } else { maps(before, rb) };
+    let new = maps(after, ra);
     for (k, v) in &new {
         if old.get(k) != Some(v) {
             out.push(WordOp::Reg(RegOp::set(k.clone(), v.clone())));
@@ -170,7 +174,16 @@ pub fn project(st: &WordDoc, doc: &mut Document) -> Result<(), StoryError> {
     if core != doc.core {
         doc.core = core;
     }
-    let revisions = by_index(st, "rv:")?;
+    // 변경 추적: 문서가 이미 가진 것은 제자리에 두고(글이 위치로 가리키므로) 새 번호는 번호 순으로 뒤에 붙인다.
+    let mut want: BTreeMap<u64, wordcraft_doc::Revision> = BTreeMap::new();
+    for (k, v) in st.reg_map("rv:") {
+        let Ok(id) = k.parse::<u64>() else { continue };
+        let mut r: wordcraft_doc::Revision = parse(v)?;
+        r.id = id;
+        want.insert(id, r);
+    }
+    let mut revisions: Vec<wordcraft_doc::Revision> = doc.revisions.iter().filter_map(|r| want.remove(&r.id)).collect();
+    revisions.extend(want.into_values());
     if revisions != doc.revisions {
         doc.revisions = revisions;
     }

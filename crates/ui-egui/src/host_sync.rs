@@ -37,6 +37,9 @@ pub struct HostSync {
     reset_pending: Option<Reset>,
     /// An id lease was asked for and not answered yet.
     lease_out: bool,
+    /// The pages fell out of step and `collab-resync` went out: nothing is applied or sent until the
+    /// host's new `collab-sync-state` (reset) arrives.
+    resyncing: bool,
 }
 
 impl WordApp {
@@ -56,6 +59,7 @@ impl WordApp {
                 let hs = &mut self.host_sync;
                 hs.ready = false;
                 hs.lease_out = false;
+                hs.resyncing = false;
                 let had = self.session.sync.is_some() || hs.reset_pending.is_some();
                 hs.on = m.get("sync").and_then(Value::as_bool) == Some(true) || had;
                 if !hs.on {
@@ -66,9 +70,16 @@ impl WordApp {
             }
             Some("wordcraft:collab-sync-state") if self.host_sync.on => {
                 let (Some(rev), floor) = (num("rev"), num("floor")) else { return };
+                let is_reset = m.get("reset").and_then(Value::as_bool) == Some(true);
+                if self.host_sync.resyncing && !is_reset {
+                    return;
+                }
+                if is_reset {
+                    self.host_sync.resyncing = false;
+                }
                 let ids = m.pointer("/meta/ids").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect::<Vec<_>>());
                 let reset = Reset { rev, floor, ids };
-                if m.get("reset").and_then(Value::as_bool) == Some(true) {
+                if is_reset {
                     if self.session.sync_old.is_some() {
                         // The reload already replaced the document.
                         self.start_or_reset_sync(reset);
@@ -84,11 +95,16 @@ impl WordApp {
                     self.host_sync.ready = self.session.sync.is_some();
                 }
             }
-            Some("wordcraft:collab-apply") if self.host_sync.on => self.apply_changes(m),
+            Some("wordcraft:collab-apply") if self.host_sync.on => {
+                if !self.host_sync.resyncing {
+                    self.apply_changes(m);
+                }
+            }
             Some("wordcraft:collab-reject") if self.host_sync.on => {
-                // A refused change will never be confirmed: the pages can't be kept equal from here.
+                // A refused change will never be confirmed: catch up with the server again (the host stops
+                // the page itself after too many resyncs).
                 let reason = m.get("reason").and_then(Value::as_str).unwrap_or("unknown");
-                self.sync_failed(&format!("the server refused a change ({reason})"));
+                self.resync(&format!("the server refused a change ({reason})"));
             }
             Some("wordcraft:collab-ids") => {
                 if let (Some(from), Some(count), Some(sync)) = (num("from"), num("count"), self.session.sync.as_mut()) {
@@ -153,13 +169,28 @@ impl WordApp {
             let rev = c.get("rev").and_then(Value::as_u64);
             let ops = c.pointer("/data/ops").cloned().and_then(|v| serde_json::from_value::<Vec<WordOp>>(v).ok());
             let (Some(rev), Some(ops)) = (rev, ops) else {
-                return self.sync_failed("a change from the host could not be read");
+                return self.resync("a change from the host could not be read");
             };
             let entry = Entry { rev, base: c.get("baseRev").and_then(Value::as_u64).unwrap_or(0), own: c.get("own").and_then(Value::as_bool) == Some(true), ops };
             if let Err(e) = self.session.sync_receive(&entry) {
-                return self.sync_failed(&e.to_string());
+                return self.resync(&e.to_string());
             }
         }
+    }
+
+    /// The pages fell out of step (a gap in the revisions, a missing context, a change that does not
+    /// fit): ask the host to reload the document from the server (`collab-resync`) and stop feeding the
+    /// sync client until the new `collab-sync-state` (reset) arrives. The unconfirmed edits are kept.
+    fn resync(&mut self, why: &str) {
+        if self.host_sync.resyncing {
+            return;
+        }
+        log::warn!("simultaneous editing out of step: {why}");
+        let hs = &mut self.host_sync;
+        hs.resyncing = true;
+        hs.ready = false;
+        hs.outbox.push(json!({ "type": "wordcraft:collab-resync", "reason": why }));
+        self.status("Simultaneous editing is catching up with the server.".to_string());
     }
 
     /// The document can no longer be kept in step: stop sending, tell the user.
@@ -248,7 +279,7 @@ mod tests {
         assert!(text(&b).contains("hello"), "b has a's text");
         assert!(!b.session.dirty, "a remote change does not dirty b");
         assert!(a.session.sync.as_ref().is_some_and(|s| !s.has_pending()), "a's change is confirmed");
-        // A refused change stops syncing and says so.
+        // A refused change asks for a resync.
         c.host_opened = true;
         c.host_sync.inbox.extend([
             json!({ "type": "open", "sync": true }),
@@ -256,7 +287,46 @@ mod tests {
             json!({ "type": "wordcraft:collab-reject", "seq": 1, "region": "doc", "reason": "invalid" }),
         ]);
         c.pump_sync();
-        assert!(c.session.sync.is_none());
-        assert!(c.status_msg.as_ref().is_some_and(|(m, _)| m.contains("refused")));
+        assert!(c.session.sync.is_some(), "the unconfirmed edits stay until the reset");
+        assert!(c.host_sync.outbox.iter().any(|m| m["type"] == "wordcraft:collab-resync" && m["reason"].as_str().is_some_and(|r| r.contains("refused"))));
+    }
+
+    fn joined() -> WordApp {
+        let mut x = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), crate::Services::default());
+        x.host_opened = true;
+        x.host_sync.inbox.push_back(json!({ "type": "open", "sync": true }));
+        x.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-sync-state", "rev": 0, "reset": false, "floor": 0 }));
+        x.pump_sync();
+        x.host_sync.outbox.clear();
+        x.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-ids", "from": 1000, "count": 4096 }));
+        x.pump_sync();
+        x
+    }
+
+    /// A gap in the revisions asks the host for a resync and stops: later changes are not applied or
+    /// sent, the unconfirmed edit survives, and the host's reset state starts syncing again.
+    #[test]
+    fn a_gap_asks_for_a_resync_and_waits_for_the_reset() {
+        let mut a = joined();
+        a.run("text.insert", json!({"text": "mine"})).unwrap();
+        a.pump_sync();
+        a.host_sync.outbox.clear();
+        // Revision 5 arrives with nothing before it.
+        let change = |rev: u64| json!({ "rev": rev, "baseRev": 0, "own": false, "seq": 1, "data": { "v": 1, "ops": [] } });
+        a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-apply", "changes": [change(5)], "floor": 0 }));
+        a.pump_sync();
+        let out: Vec<_> = a.host_sync.outbox.drain(..).filter(|m| m["type"] == "wordcraft:collab-resync").collect();
+        assert_eq!(out.len(), 1, "one resync request");
+        // Further changes are dropped and nothing goes out meanwhile.
+        a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-apply", "changes": [change(6)], "floor": 0 }));
+        a.run("text.insert", json!({"text": "more"})).unwrap();
+        a.pump_sync();
+        assert!(a.host_sync.outbox.is_empty(), "nothing is sent while resyncing");
+        // The host reloads: a reset state without meta (an older snapshot) still starts syncing.
+        a.session.sync_old = a.session.sync.take();
+        a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-sync-state", "rev": 5, "reset": true, "floor": 5 }));
+        a.pump_sync();
+        assert!(a.session.sync.is_some(), "syncing again after the reset");
+        assert!(a.host_sync.outbox.iter().all(|m| m["type"] != "wordcraft:collab-resync"));
     }
 }
