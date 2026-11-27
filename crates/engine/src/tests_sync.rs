@@ -199,3 +199,29 @@ fn undo_takes_back_only_my_own_edits() {
     assert!(a.run("edit.redo", &json!({})).is_ok());
     assert!(a.doc.plain_text(wordcraft_doc::StoryRef::Body).contains("A:"));
 }
+
+/// Undo 목록(드롭다운)은 내 스텝만 보이고, 남의 편집이 와도 늘거나 줄지 않는다. 남이 표 구조를 바꾼 뒤에도
+/// 내 앞 스텝은 버려지지 않고 되돌릴 수 있다.
+#[test]
+fn undo_list_shows_only_my_steps_even_after_remote_structure_changes() {
+    let init = start();
+    let mut a = site(&init, 1);
+    let mut b = site(&init, 2);
+    a.run("caret.docEnd", &json!({})).unwrap();
+    a.run("insert.table", &json!({"rows": 2, "cols": 2})).unwrap();
+    let ba = a.sync.as_mut().unwrap().next_send().unwrap();
+    b.sync_receive(&Entry { rev: 1, base: ba.base, own: false, ops: ba.ops }).unwrap();
+    a.sync_receive(&Entry { rev: 1, base: 0, own: true, ops: vec![] }).ok();
+    let mine = a.undo_history().iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert!(!mine.is_empty());
+    // B가 표에 열을 넣고 글을 쓴다(B의 스텝).
+    b.run("table.insertColumnRight", &json!({})).ok();
+    b.run("text.insert", &json!({"text": "B"})).unwrap();
+    let bb = b.sync.as_mut().unwrap().next_send().unwrap();
+    a.sync_receive(&Entry { rev: 2, base: bb.base, own: false, ops: bb.ops }).unwrap();
+    assert_eq!(a.undo_history().iter().map(|s| s.to_string()).collect::<Vec<_>>(), mine, "남의 편집은 내 undo 목록에 끼지 않는다");
+    assert!(!b.undo_history().is_empty());
+    // 내 표 삽입 스텝은 표 구조가 바뀐 뒤에도 되돌려진다.
+    assert!(a.undo_steps(1) >= 1);
+    assert!(a.doc.body.iter().all(|b| !matches!(&**b, wordcraft_doc::Block::Table(_))), "표가 사라진다");
+}

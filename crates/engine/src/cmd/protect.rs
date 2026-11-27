@@ -144,7 +144,9 @@ fn add_exception(s: &mut Session) -> Result<(), CmdError> {
     if a == b || a.story != b.story {
         return Err(CmdError::Params("select the text that stays editable".into()));
     }
-    let id = s.doc.perm_ranges().iter().map(|r| r.id).max().map_or(0, |m| m.saturating_add(1));
+    // 같이 편집할 때는 빌린 id에서 받는다(두 사람이 같은 id를 고르지 않게). 혼자일 때는 안 쓴 가장 작은 다음 번호.
+    let used: Vec<u32> = s.doc.perm_ranges().iter().map(|r| r.id).collect();
+    let id = s.doc.id_source.pick(used.iter().copied().max(), used.iter().copied(), 0).ok_or_else(|| CmdError::Failed("no free permission range id".into()))?;
     let props = CharProps::default();
     // The end first: inserting it can't move the start.
     s.doc.insert_object(&b, InlineObject::PermEnd { id }, &props)?;
