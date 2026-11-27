@@ -1002,6 +1002,33 @@ mod tests {
         }
     }
 
+    /// 빌린 id가 바닥난 두 편집기가 동시에 part·주석을 만들려 해도 겹치는 id를 만들지 않는다(만들 수 없을 뿐).
+    /// 새 임대가 오면 다시 만들 수 있고, 두 사람의 id는 겹치지 않는다.
+    #[test]
+    fn exhausted_leases_never_make_colliding_ids() {
+        let (mut a, mut b) = pair();
+        // 둘 다 임대를 다 썼다.
+        while a.sync.ids.take().is_some() {}
+        while b.sync.ids.take().is_some() {}
+        for s in [&mut a, &mut b] {
+            assert!(s.doc.try_add_part(wordcraft_doc::PartKind::Comment, vec![para("x")]).is_err());
+            assert!(s.doc.id_source.pick(None, std::iter::empty(), 0).is_none());
+        }
+        // 서버가 서로 다른 구간을 새로 준다(u32 안).
+        a.sync.ids.add_lease(10, 5);
+        b.sync.ids.add_lease(15, 5);
+        let ia = a.doc.try_add_part(wordcraft_doc::PartKind::Comment, vec![para("a")]).unwrap();
+        let ib = b.doc.try_add_part(wordcraft_doc::PartKind::Comment, vec![para("b")]).unwrap();
+        assert_ne!(ia, ib);
+        // u32에 안 들어가는 구간은 건너뛰고, 쓸 수 있는 것이 없으면 None이다.
+        a.sync.ids.add_lease(u64::from(u32::MAX) + 1, 3);
+        let mut got = Vec::new();
+        while let Some(i) = a.doc.id_source.pick(None, std::iter::empty(), 0) {
+            got.push(i);
+        }
+        assert_eq!(got.len(), 4, "남은 임대 4개만 나오고 폴백은 없다: {got:?}");
+    }
+
     /// 남의 편집이 와도 내 캐럿은 같은 글자 곁에 남는다(앞에 글이 들어오면 밀리고, 칸의 캐럿은 열이 끼어도 같은 칸).
     #[test]
     fn caret_follows_remote_edits_even_inside_cells() {

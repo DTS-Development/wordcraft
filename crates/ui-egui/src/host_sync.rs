@@ -322,11 +322,18 @@ mod tests {
         a.run("text.insert", json!({"text": "more"})).unwrap();
         a.pump_sync();
         assert!(a.host_sync.outbox.is_empty(), "nothing is sent while resyncing");
-        // The host reloads: a reset state without meta (an older snapshot) still starts syncing.
+        // Typing is not blocked while resyncing: the edit is in the document.
+        let text = |a: &WordApp| a.session.doc.body.iter().filter_map(|b| b.as_para().map(|p| p.text.clone())).collect::<String>();
+        assert!(text(&a).contains("mine") && text(&a).contains("more"), "input still works while resyncing: {}", text(&a));
+        // The host reloads (a fresh snapshot): a reset state without meta (an older snapshot) still starts syncing.
         a.session.sync_old = a.session.sync.take();
+        a.session.doc = wordcraft_doc::Document::new();
         a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-sync-state", "rev": 5, "reset": true, "floor": 5 }));
         a.pump_sync();
         assert!(a.session.sync.is_some(), "syncing again after the reset");
+        // The edits typed during the resync are laid back on the reloaded document and sent.
+        assert!(text(&a).contains("mine") && text(&a).contains("more"), "edits re-laid after the reset: {}", text(&a));
+        assert!(a.host_sync.outbox.iter().any(|m| m["type"] == "wordcraft:collab-changed"), "and sent again");
         assert!(a.host_sync.outbox.iter().all(|m| m["type"] != "wordcraft:collab-resync"));
     }
 }

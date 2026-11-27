@@ -252,14 +252,18 @@ impl Numbering {
     /// are [`crate::free_id`]s, so the largest ids a file can hold don't make them collide with its lists;
     /// an error, adding nothing, when they are all taken.
     pub fn try_add_levels(&mut self, name: Option<String>, levels: Vec<Level>) -> crate::Result<u32> {
-        let aid = self.id_source.pick(self.abstracts.iter().map(|a| a.id).max(), self.abstracts.iter().map(|a| a.id), 0);
+        let aid = self.free_abstract_id();
         let (Some(aid), Some(nid)) = (aid, self.free_num_id()) else { return Err(DocError::Invalid("no free list id".into())) };
         self.abstracts.push(AbstractNum { id: aid, name, levels, ..Default::default() });
         self.nums.push(Num { id: nid, abstract_id: aid, ..Default::default() });
         Ok(nid)
     }
+    /// An abstract list id no list has, `None` when they are all taken (or the lease has none left).
+    pub fn free_abstract_id(&self) -> Option<u32> {
+        self.id_source.pick(self.abstracts.iter().map(|a| a.id).max(), self.abstracts.iter().map(|a| a.id), 0)
+    }
     /// A `num` id no list has (`num` 0 means "no list"), `None` when they are all taken.
-    fn free_num_id(&self) -> Option<u32> {
+    pub fn free_num_id(&self) -> Option<u32> {
         self.id_source.pick(self.nums.iter().map(|n| n.id).max(), self.nums.iter().map(|n| n.id), 1)
     }
     /// A new `num` that restarts numbering of an existing list (`None`: no such list, or list ids

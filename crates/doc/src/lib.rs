@@ -104,7 +104,8 @@ impl IdSource {
     pub fn new(next: impl Fn() -> Option<u64> + Send + Sync + 'static) -> Self {
         IdSource(Some(Arc::new(next)))
     }
-    /// A leased id (`min` or more, not in `used`) that fits a `u32`; otherwise the [`free_id`].
+    /// While editing together: a leased id (`min` or more, not in `used`) that fits a `u32`, or `None` when the
+    /// lease has none left (there is no fallback: two editors would pick different ids). Alone: the [`free_id`].
     pub fn pick(&self, largest: Option<u32>, used: impl Iterator<Item = u32>, min: u32) -> Option<u32> {
         let used: Vec<u32> = used.collect();
         if let Some(next) = &self.0 {
@@ -118,6 +119,7 @@ impl IdSource {
                     return Some(n);
                 }
             }
+            return None;
         }
         free_id(largest, used.into_iter(), min)
     }

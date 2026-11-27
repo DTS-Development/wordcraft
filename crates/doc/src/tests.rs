@@ -457,3 +457,24 @@ fn custom_props_set_get_remove() {
     assert!(!d.remove_custom_prop("other"));
     assert_eq!(d.custom_props.len(), 1);
 }
+
+/// 같이 편집할 때 빌린 id가 바닥나거나 u32에 안 맞으면 max+1로 되돌아가지 않고 `None`이다(사람마다 다른 id를 막는다).
+#[test]
+fn leased_ids_have_no_fallback() {
+    let left = std::sync::Arc::new(std::sync::Mutex::new(vec![5_000_000_000u64, 7, 9]));
+    let l2 = left.clone();
+    let src = IdSource::new(move || l2.lock().unwrap().pop());
+    // 9 -> 7 -> (u32 밖 5e9는 건너뛰고) 바닥
+    assert_eq!(src.pick(Some(3), [1, 2, 3].into_iter(), 1), Some(9));
+    assert_eq!(src.pick(Some(3), [1, 2, 3].into_iter(), 1), Some(7));
+    assert_eq!(src.pick(Some(3), [1, 2, 3].into_iter(), 1), None);
+    // 혼자 편집할 때는 그대로 free_id
+    assert_eq!(IdSource::default().pick(Some(3), [1, 2, 3].into_iter(), 1), Some(4));
+    let mut doc = Document::new();
+    doc.id_source = IdSource::new(|| None);
+    assert!(doc.try_add_part(PartKind::Comment, Vec::new()).is_err());
+    assert!(doc.parts.is_empty());
+    doc.numbering.id_source = IdSource::new(|| None);
+    assert!(doc.numbering.try_add_levels(None, Vec::new()).is_err());
+    assert!(doc.numbering.abstracts.is_empty() && doc.numbering.nums.is_empty());
+}

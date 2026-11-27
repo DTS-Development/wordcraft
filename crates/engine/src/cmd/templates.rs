@@ -362,8 +362,9 @@ fn import_num(doc: &mut Document, src: &Document, num: u32, map: &HashMap<String
     }
     let n = src.numbering.nums.iter().find(|n| n.id == num)?;
     let abs = src.numbering.abstracts.iter().find(|a| a.id == n.abstract_id)?;
-    let new_abs = doc.numbering.abstracts.iter().map(|a| a.id).max().map_or(Some(0), |m| m.checked_add(1))?;
-    let new_num = doc.numbering.nums.iter().map(|n| n.id).max().map_or(Some(1), |m| m.checked_add(1))?;
+    // 같이 편집할 때는 빌린 id에서 받는다(사람마다 다른 id가 생기지 않게).
+    let new_abs = doc.numbering.free_abstract_id()?;
+    let new_num = doc.numbering.free_num_id()?;
     let mut levels = abs.levels.clone();
     for l in &mut levels {
         l.style = l.style.as_deref().and_then(|s| map.get(s).cloned().or_else(|| doc.styles.get(s).map(|x| x.id.clone())));
