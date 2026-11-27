@@ -128,7 +128,7 @@ impl WordApp {
                 if count == 0 {
                     // The server refused the lease (`error`, with a machine-readable `code`).
                     let code = m.get("code").and_then(Value::as_str).unwrap_or("unknown");
-                    let detail = m.get("error").or_else(|| m.get("reason")).and_then(Value::as_str).unwrap_or("the server gave no ids");
+                    let detail = m.get("error").and_then(Value::as_str).unwrap_or("the server gave no ids");
                     let why = match code {
                         "exhausted" => tl!("the document has no more ids to give out").to_string(),
                         "user-cap" => tl!("you have used up your share of ids in this document").to_string(),

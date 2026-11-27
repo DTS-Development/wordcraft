@@ -1048,6 +1048,40 @@ mod tests {
         assert_eq!(got.len(), 4, "남은 임대 4개만 나오고 폴백은 없다: {got:?}");
     }
 
+    /// 미확정 편집이 있는 채로 저장한 확정본(rev)으로 늦게 들어온 사람은, 그 뒤 확정된 내 편집을 한 번만 받는다.
+    #[test]
+    fn a_late_joiner_does_not_get_my_unconfirmed_edit_twice() {
+        let (mut a, _b) = pair();
+        // 보냈지만 아직 확정 안 된 편집 + 아직 안 보낸 편집.
+        let before = a.doc.clone();
+        type_at(&mut a.doc, 0, 0, "보냄:");
+        a.sync.local_edit(&before, &mut a.doc).unwrap();
+        let sent = a.sync.next_send().unwrap();
+        let before = a.doc.clone();
+        type_at(&mut a.doc, 2, 0, "안보냄:");
+        a.sync.local_edit(&before, &mut a.doc).unwrap();
+        // 저장본: 확정 상태에서 만든다(호스트가 하는 그대로).
+        let mut snap = a.doc.clone();
+        sync_document(a.sync.confirmed_state(), &mut snap).unwrap();
+        assert!(!text_of(&snap, 0).contains("보냄"), "저장본에 미확정 편집이 없다");
+        let table = crate::ops::id_table(a.sync.confirmed_state(), &snap).unwrap();
+        let rev = a.sync.rev();
+        // 늦게 들어온 사람.
+        let mut c = WordSync::open_with_ids(&snap, rev, 0, &table).unwrap();
+        c.ids.add_lease(3_000_000, 1_000_000);
+        let mut c_site = Site { sync: c, doc: snap.clone() };
+        c_site.sync.attach(&mut c_site.doc);
+        // 서버가 보낸 편집을 확정하고 나머지도 보낸다.
+        a.sync.receive(&Entry { rev: rev + 1, base: sent.base, own: true, ops: sent.ops.clone() }, &mut a.doc).unwrap();
+        c_site.sync.receive(&Entry { rev: rev + 1, base: sent.base, own: false, ops: sent.ops }, &mut c_site.doc).unwrap();
+        let rest = a.sync.next_send().unwrap();
+        a.sync.receive(&Entry { rev: rev + 2, base: rest.base, own: true, ops: rest.ops.clone() }, &mut a.doc).unwrap();
+        c_site.sync.receive(&Entry { rev: rev + 2, base: rest.base, own: false, ops: rest.ops }, &mut c_site.doc).unwrap();
+        assert_eq!(text_of(&c_site.doc, 0), text_of(&a.doc, 0));
+        assert_eq!(c_site.doc.body, a.doc.body, "같은 문서: 한 번씩만 들어갔다");
+        assert_eq!(text_of(&a.doc, 0).matches("보냄:").count(), 1);
+    }
+
     /// 남의 편집이 와도 내 캐럿은 같은 글자 곁에 남는다(앞에 글이 들어오면 밀리고, 칸의 캐럿은 열이 끼어도 같은 칸).
     #[test]
     fn caret_follows_remote_edits_even_inside_cells() {

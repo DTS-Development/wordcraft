@@ -12,8 +12,8 @@ workspace = true
 wordcraft-doc = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-# 공유 변환 크레이트. 원격 저장소가 생기면 git 의존 + 고정 커밋으로 바꾼다.
-craft-collab-ot = { path = "../../../craft-collab-ot" }
+# 공유 변환 크레이트(git 의존 + 고정 커밋).
+craft-collab-ot = { git = "https://github.com/DTS-Development/craft-collab-ot.git", rev = "fb03b77a6431634424d1f7c97366861d2e96bb69" }
 
 [dev-dependencies]
 wordcraft-docx = { workspace = true }
