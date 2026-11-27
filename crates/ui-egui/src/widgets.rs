@@ -821,11 +821,9 @@ pub fn font_matches(query: &str, items: &[String]) -> Vec<usize> {
             exact.push(i);
         } else if name.starts_with(&q) {
             prefix.push(i);
-        } else if name.contains(&q) {
-            inner.push(i);
-        } else if !it.is_ascii()
+        } else if name.contains(&q)
             // A name shown in the interface language (나눔고딕) is found by its English name too (Nanum).
-            && wordcraft_fonts::FontDb::global().english_family(it).is_some_and(|en| en.to_lowercase().contains(&q))
+            || (!it.is_ascii() && wordcraft_fonts::FontDb::global().english_family(it).is_some_and(|en| en.to_lowercase().contains(&q)))
         {
             inner.push(i);
         }
