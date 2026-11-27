@@ -130,9 +130,9 @@ impl WordApp {
                     let code = m.get("code").and_then(Value::as_str).unwrap_or("unknown");
                     let detail = m.get("error").or_else(|| m.get("reason")).and_then(Value::as_str).unwrap_or("the server gave no ids");
                     let why = match code {
-                        "exhausted" => "the document has no more ids to give out".to_string(),
-                        "user-cap" => "you have used up your share of ids in this document".to_string(),
-                        "view-role" => "this page is view-only".to_string(),
+                        "exhausted" => tl!("the document has no more ids to give out").to_string(),
+                        "user-cap" => tl!("you have used up your share of ids in this document").to_string(),
+                        "view-role" => tl!("this page is view-only").to_string(),
                         _ => detail.to_string(),
                     };
                     let temporary = matches!(code, "rate" | "store");
@@ -147,7 +147,7 @@ impl WordApp {
                         }
                         let n = std::mem::take(&mut self.host_sync.held).len();
                         if n > 0 {
-                            self.status(format!("{n} command(s) could not run: {why}."));
+                            self.status(crate::i18n::fmt(tl!("{n} command(s) could not run: {why}."), &[("n", &n.to_string()), ("why", &why)]));
                         }
                     }
                 } else if let (Some(from), Some(sync)) = (num("from"), self.session.sync.as_mut()) {
@@ -179,7 +179,7 @@ impl WordApp {
                 .map(|lost| {
                     if lost > 0 {
                         log::warn!("sync reset: {lost} unconfirmed edit(s) could not be kept");
-                        self.status(format!("{lost} edit(s) made while offline could not be kept."));
+                        self.status(crate::i18n::fmt(tl!("{lost} edit(s) made while offline could not be kept."), &[("lost", &lost.to_string())]));
                     }
                 })
                 .map_err(|e| e.to_string()),
@@ -242,7 +242,7 @@ impl WordApp {
         hs.resyncing = true;
         hs.ready = false;
         hs.outbox.push(json!({ "type": "wordcraft:collab-resync", "reason": why }));
-        self.status("Simultaneous editing is catching up with the server.".to_string());
+        self.status(tl!("Simultaneous editing is catching up with the server.").to_string());
     }
 
     /// A command just failed: if it was for lack of ids, hold it until the next lease and say so (`true`);
@@ -253,11 +253,11 @@ impl WordApp {
             return false;
         }
         if let Some(why) = self.host_sync.lease_denied.clone() {
-            self.status(format!("{id} could not run: {why}."));
+            self.status(crate::i18n::fmt(tl!("{id} could not run: {why}."), &[("id", id), ("why", &why)]));
             return false;
         }
         if self.host_sync.held.len() >= HELD_MAX {
-            self.status("Too many commands are waiting for ids from the server.".to_string());
+            self.status(tl!("Too many commands are waiting for ids from the server.").to_string());
             return false;
         }
         self.host_sync.held.push((id.to_string(), params.clone()));
@@ -265,7 +265,7 @@ impl WordApp {
             self.host_sync.lease_out = true;
             self.host_sync.outbox.push(json!({ "type": "wordcraft:collab-id-lease", "n": LEASE }));
         }
-        self.status("Waiting for the server to give out more ids; the command runs as soon as they arrive.".to_string());
+        self.status(tl!("Waiting for the server to give out more ids; the command runs as soon as they arrive.").to_string());
         true
     }
 
@@ -274,7 +274,7 @@ impl WordApp {
         log::error!("simultaneous editing stopped: {why}");
         self.session.sync = None;
         self.host_sync.ready = false;
-        self.status(format!("Simultaneous editing stopped: {why}. Reopen the document."));
+        self.status(crate::i18n::fmt(tl!("Simultaneous editing stopped: {why}. Reopen the document."), &[("why", why)]));
     }
 
     /// The document as the server has confirmed it, saved, with the `meta` the host stores beside it
@@ -553,5 +553,48 @@ mod tests {
         a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-apply", "changes": [change(3)], "floor": 2 }));
         a.pump_sync();
         assert_eq!(a.sync_snapshot().unwrap().unwrap().3, 3);
+    }
+
+    /// The status lines come out in Korean when the interface language is Korean.
+    #[test]
+    fn status_lines_follow_the_interface_language() {
+        crate::i18n::set_current(crate::i18n::Lang::from_code("ko").expect("ko registered"));
+        let mut a = joined();
+        a.run("text.insert", json!({"text": "word"})).unwrap();
+        drain_ids(&mut a);
+        assert_eq!(a.run("review.newComment", json!({"text": "note"})).unwrap()["pending"], "ids");
+        assert!(status_text(&a).contains("기다리는 중"), "{}", status_text(&a));
+        a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-ids", "from": 0, "count": 0, "error": "x", "code": "user-cap" }));
+        a.pump_sync();
+        let s = status_text(&a);
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        assert!(s.contains("명령 1개를 실행하지 못했습니다") && s.contains("배정된 번호"), "{s}");
+    }
+
+    /// The saved bytes hold what the server confirmed, not my unconfirmed edits, and name that revision, even
+    /// when a `collab-apply` arrives between the request and the answer.
+    #[test]
+    fn snapshots_hold_only_confirmed_edits() {
+        let mut a = joined();
+        let text = |a: &WordApp| a.session.doc.body.iter().filter_map(|b| b.as_para().map(|p| p.text.clone())).collect::<String>();
+        a.run("text.insert", json!({"text": "mine"})).unwrap();
+        a.pump_sync();
+        let sent = a.host_sync.outbox.iter().find(|m| m["type"] == "wordcraft:collab-changed").cloned().expect("sent");
+        // Not confirmed yet: the snapshot is the empty confirmed document at rev 0.
+        let (_, bytes0, _, rev0) = a.sync_snapshot().unwrap().unwrap();
+        assert_eq!(rev0, 0);
+        // The server confirms my change as rev 1, then somebody's empty change as rev 2 arrives.
+        let ops = sent["data"]["ops"].clone();
+        let own = json!({ "rev": 1, "baseRev": 0, "own": true, "seq": sent["seq"], "data": { "v": 1, "ops": ops } });
+        a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-apply", "changes": [own], "floor": 0 }));
+        a.pump_sync();
+        a.run("text.insert", json!({"text": " more"})).unwrap();
+        let (name1, bytes1, _, rev1) = a.sync_snapshot().unwrap().unwrap();
+        assert_eq!(rev1, 1);
+        assert_ne!(bytes0, bytes1, "the confirmed edit is in");
+        let d = wordcraft_engine::io::open_bytes(&name1, &bytes1).expect("the snapshot opens");
+        let t: String = d.body.iter().filter_map(|b| b.as_para().map(|p| p.text.clone())).collect();
+        assert!(t.contains("mine") && !t.contains("more"), "only confirmed text is saved: {t}");
+        assert!(text(&a).contains("more"), "my unconfirmed edit stays in the editor");
     }
 }
