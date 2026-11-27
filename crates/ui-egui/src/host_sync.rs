@@ -46,6 +46,8 @@ pub struct HostSync {
     /// A temporary refusal (`rate`, `store`): ask again at this time (ms), once.
     lease_retry_at: Option<f64>,
     lease_retried: bool,
+    /// Grants in a row that began at or below the document's largest id (not used, asked for again).
+    low_grants: u8,
 }
 
 /// Wait before asking again after a temporary refusal.
@@ -53,6 +55,9 @@ const LEASE_RETRY_MS: f64 = 3000.0;
 
 /// Commands held at once while waiting for ids (more are refused).
 const HELD_MAX: usize = 16;
+
+/// Asks again this many times when a grant starts at or below the document's largest id.
+const LOW_GRANT_RETRIES: u8 = 2;
 
 impl WordApp {
     /// Handle the host's sync messages, then queue what goes out. Cheap when sync is not in use.
@@ -150,7 +155,26 @@ impl WordApp {
                             self.status(crate::i18n::fmt(tl!("{n} command(s) could not run: {why}."), &[("n", &n.to_string()), ("why", &why)]));
                         }
                     }
-                } else if let (Some(from), Some(sync)) = (num("from"), self.session.sync.as_mut()) {
+                } else if let (Some(from), Some(sync)) = (num("from"), self.session.sync.as_ref()) {
+                    // A grant that starts at or below an id the document already has could collide with it:
+                    // not used, asked for again with the document's largest id as `minFrom` (twice at most).
+                    let largest = wordcraft_collab::max_id(sync.local_state(), &self.session.doc);
+                    if from <= largest {
+                        self.host_sync.low_grants += 1;
+                        if self.host_sync.low_grants <= LOW_GRANT_RETRIES {
+                            self.ask_lease();
+                        } else {
+                            let why = tl!("the server gave ids that the document already uses").to_string();
+                            self.host_sync.lease_denied = Some(why.clone());
+                            let n = std::mem::take(&mut self.host_sync.held).len();
+                            if n > 0 {
+                                self.status(crate::i18n::fmt(tl!("{n} command(s) could not run: {why}."), &[("n", &n.to_string()), ("why", &why)]));
+                            }
+                        }
+                        return;
+                    }
+                    self.host_sync.low_grants = 0;
+                    let Some(sync) = self.session.sync.as_mut() else { return };
                     // The grant may be smaller than asked for: only `count` ids are ours.
                     sync.ids.add_lease(from, count);
                     self.host_sync.lease_denied = None;
@@ -262,11 +286,17 @@ impl WordApp {
         }
         self.host_sync.held.push((id.to_string(), params.clone()));
         if !self.host_sync.lease_out && self.host_sync.lease_retry_at.is_none() {
-            self.host_sync.lease_out = true;
-            self.host_sync.outbox.push(json!({ "type": "wordcraft:collab-id-lease", "n": LEASE }));
+            self.ask_lease();
         }
         self.status(tl!("Waiting for the server to give out more ids; the command runs as soon as they arrive.").to_string());
         true
+    }
+
+    /// Ask the host for an id lease, with the document's largest id as `minFrom` (the server gives ids above it).
+    fn ask_lease(&mut self) {
+        let min_from = self.session.sync.as_ref().map_or(0, |s| wordcraft_collab::max_id(s.local_state(), &self.session.doc)).min(u64::from(u32::MAX));
+        self.host_sync.lease_out = true;
+        self.host_sync.outbox.push(json!({ "type": "wordcraft:collab-id-lease", "n": LEASE, "minFrom": min_from }));
     }
 
     /// The document can no longer be kept in step: stop sending, tell the user.
@@ -300,15 +330,15 @@ impl WordApp {
         if !self.host_sync.ready {
             return;
         }
-        let Some(sync) = self.session.sync.as_mut() else { return };
+        let Some(low) = self.session.sync.as_ref().map(|s| s.ids.is_low()) else { return };
         let retry_due = self.host_sync.lease_retry_at.is_some_and(|t| crate::now_ms() >= t);
         if retry_due {
             self.host_sync.lease_retry_at = None;
         }
-        if !self.host_sync.lease_out && self.host_sync.lease_denied.is_none() && self.host_sync.lease_retry_at.is_none() && (retry_due || (sync.ids.is_low() && !self.host_sync.lease_retried)) {
-            self.host_sync.lease_out = true;
-            self.host_sync.outbox.push(json!({ "type": "wordcraft:collab-id-lease", "n": LEASE }));
+        if !self.host_sync.lease_out && self.host_sync.lease_denied.is_none() && self.host_sync.lease_retry_at.is_none() && (retry_due || (low && !self.host_sync.lease_retried)) {
+            self.ask_lease();
         }
+        let Some(sync) = self.session.sync.as_mut() else { return };
         if let Some(b) = sync.next_send() {
             self.host_sync.outbox.push(json!({
                 "type": "wordcraft:collab-changed",
@@ -553,6 +583,50 @@ mod tests {
         a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-apply", "changes": [change(3)], "floor": 2 }));
         a.pump_sync();
         assert_eq!(a.sync_snapshot().unwrap().unwrap().3, 3);
+    }
+
+    /// A document that already has ids sends its largest one as `minFrom`; a grant that starts at or below it
+    /// is not used and asked for again; a grant above it is used.
+    #[test]
+    fn a_grant_below_the_documents_ids_is_not_used_and_is_asked_for_again() {
+        let mut a = joined();
+        a.session.doc.numbering.nums.push(wordcraft_doc::numbering::Num { id: 5000, ..Default::default() });
+        drain_ids(&mut a);
+        a.host_sync.outbox.clear();
+        assert_eq!(a.run("review.newComment", json!({"text": "note"})).unwrap()["pending"], "ids");
+        let ask = |a: &WordApp| a.host_sync.outbox.iter().rev().find(|m| m["type"] == "wordcraft:collab-id-lease").cloned().expect("asked");
+        assert_eq!(ask(&a)["minFrom"], 5000, "the document's largest id goes with the request");
+        // A small grant that begins at 100 (below 5000) is refused and asked for again, with nothing taken.
+        a.host_sync.outbox.clear();
+        a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-ids", "from": 100, "count": 40 }));
+        a.pump_sync();
+        assert_eq!(a.session.sync.as_ref().unwrap().ids.available(), 0, "the low grant is not used");
+        assert_eq!(lease_requests(&a), 1);
+        assert_eq!(ask(&a)["minFrom"], 5000);
+        // One above 5000 is used and the held command runs.
+        a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-ids", "from": 5001, "count": 40 }));
+        a.pump_sync();
+        assert!(a.session.sync.as_ref().unwrap().ids.available() > 0);
+        assert_eq!(a.session.doc.comments.len(), 1, "the held command ran on the new ids");
+    }
+
+    /// Grants that keep starting below the document's ids are given up on with a notice (Korean here).
+    #[test]
+    fn grants_that_keep_colliding_are_reported() {
+        crate::i18n::set_current(crate::i18n::Lang::from_code("ko").expect("ko registered"));
+        let mut a = joined();
+        a.session.doc.numbering.nums.push(wordcraft_doc::numbering::Num { id: 5000, ..Default::default() });
+        drain_ids(&mut a);
+        assert_eq!(a.run("review.newComment", json!({"text": "note"})).unwrap()["pending"], "ids");
+        for _ in 0..=LOW_GRANT_RETRIES {
+            a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-ids", "from": 10, "count": 40 }));
+            a.pump_sync();
+        }
+        let s = status_text(&a);
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        assert!(s.contains("이미 쓰고 있습니다"), "{s}");
+        assert!(a.session.doc.comments.is_empty());
+        assert_eq!(a.session.sync.as_ref().unwrap().ids.available(), 0);
     }
 
     /// The status lines come out in Korean when the interface language is Korean.

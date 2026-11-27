@@ -324,6 +324,15 @@ fn pair_revisions(live: &WordDoc, fresh: &WordDoc, map: &mut std::collections::B
     }
 }
 
+/// 문서에 이미 있는 가장 큰 id: 표·행·열 id, 변경 추적 번호, 목록 번호, 편집 가능 범위 번호.
+/// 임대를 요청할 때 `minFrom`으로 보내 서버가 그보다 위의 구간을 주게 한다.
+pub fn max_id(st: &WordDoc, doc: &Document) -> u64 {
+    let revs = doc.revisions.iter().map(|r| r.id);
+    let lists = doc.numbering.abstracts.iter().map(|a| a.id as u64).chain(doc.numbering.nums.iter().map(|n| n.id as u64));
+    let perms = doc.perm_ranges().into_iter().map(|r| u64::from(r.id));
+    revs.chain(lists).chain(perms).chain(std::iter::once(fresh_max(st))).max().unwrap_or(0)
+}
+
 fn fresh_max(st: &WordDoc) -> u64 {
     let seq = st.seqs.iter().flat_map(|(k, s)| {
         let own = k.split(':').nth(1).and_then(|t| t.parse::<u64>().ok()).unwrap_or(0);
