@@ -2701,4 +2701,5 @@ preview	Title	제목
 	the document has no more ids to give out	문서에서 더 내줄 번호가 없습니다
 	you have used up your share of ids in this document	이 문서에서 내게 배정된 번호를 모두 썼습니다
 	this page is view-only	이 페이지는 보기 전용입니다
+	the document's ids are too far ahead for the server to give out more	문서의 번호가 서버가 내줄 수 있는 범위보다 너무 앞서 있습니다
 	the server gave ids that the document already uses	서버가 준 번호를 문서가 이미 쓰고 있습니다

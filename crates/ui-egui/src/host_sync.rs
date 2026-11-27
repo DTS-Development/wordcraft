@@ -138,6 +138,7 @@ impl WordApp {
                         "exhausted" => tl!("the document has no more ids to give out").to_string(),
                         "user-cap" => tl!("you have used up your share of ids in this document").to_string(),
                         "view-role" => tl!("this page is view-only").to_string(),
+                        "min-from" => tl!("the document's ids are too far ahead for the server to give out more").to_string(),
                         _ => detail.to_string(),
                     };
                     let temporary = matches!(code, "rate" | "store");
@@ -627,6 +628,25 @@ mod tests {
         assert!(s.contains("이미 쓰고 있습니다"), "{s}");
         assert!(a.session.doc.comments.is_empty());
         assert_eq!(a.session.sync.as_ref().unwrap().ids.available(), 0);
+    }
+
+    /// `min-from` (minFrom raised by too much at once) is permanent: no new request, the held command is refused in Korean.
+    #[test]
+    fn a_min_from_refusal_is_permanent_and_says_so() {
+        crate::i18n::set_current(crate::i18n::Lang::from_code("ko").expect("ko registered"));
+        let mut a = joined();
+        a.run("text.insert", json!({"text": "word"})).unwrap();
+        drain_ids(&mut a);
+        assert_eq!(a.run("review.newComment", json!({"text": "note"})).unwrap()["pending"], "ids");
+        a.host_sync.outbox.clear();
+        a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-ids", "from": 0, "count": 0, "error": "min-from too far", "code": "min-from" }));
+        a.pump_sync();
+        let s = status_text(&a);
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        assert!(s.contains("명령 1개를 실행하지 못했습니다") && s.contains("너무 앞서"), "{s}");
+        a.pump_sync();
+        assert_eq!(lease_requests(&a), 0, "not asked again");
+        assert!(a.session.doc.comments.is_empty());
     }
 
     /// The status lines come out in Korean when the interface language is Korean.
