@@ -32,11 +32,11 @@
 //!
 //! - `wordcraft:request-bytes` (from the parent): `{ id, purpose }`, purpose `"save"`, `"check"` or
 //!   `"preview"`. The document as it is now, in the format Save writes.
-//! - `wordcraft:bytes` (to the parent): `{ id, purpose, name, bytes }` (a transferred `ArrayBuffer`).
+//! - `wordcraft:bytes` (to the parent): `{ id, purpose, name, bytes, collab? }` (a transferred `ArrayBuffer`; for a save of a document opened with `sync`, `collab: { rev, meta }` names the confirmed revision the bytes were made from and its meta).
 //!   For `"save"` the document counts as saved, as with File › Save (no `wordcraft:save` goes out);
 //!   `"check"` and `"preview"` change nothing in the app.
 //! - `wordcraft:collab-cursor` (to the parent), only for a document opened with `cursors: true`: `{ region: "doc", pos: { anchor, head } }` (the caret and selection as the engine's `Pos`, `{story, path, off}`; a caret has anchor == head) when they change, `{ region: null }` when a new document replaces the open one. Not sent while an IME composition runs. `wordcraft:collab-cursors` (from the parent): `{ cursors: [{ conn, user, name, color, role, region, pos? }] }`, the other people's places, drawn as a shaded selection and a caret with a name tag; only entries in the body are drawn (a place in a header, footer, note or text box is skipped).
-//! - `wordcraft:open` also takes `sync` (simultaneous editing, see `host_sync` in the UI crate): `wordcraft:collab-sync-state`, `wordcraft:collab-apply`, `wordcraft:collab-ids` (`{ from, count }`; `count` may be smaller than asked for, and `count: 0` with an optional `reason` means the server has no more ids to give: the commands waiting for ids are refused with that reason) and `wordcraft:collab-reject` (the server refused a change: the editor asks for a resync) come from the parent; `wordcraft:collab-changed` (`{ seq, region: "doc", payloadKind: "ops", data: { v: 1, ops }, baseRev }`) and `wordcraft:collab-id-lease` (`{ n }`) and `wordcraft:collab-resync` (`{ reason }`, the pages fell out of step: nothing is applied or sent until the host's new `collab-sync-state` with `reset: true`) go to it. A `collab-sync-state` carries `meta.ids` only when the host has the id table of that saved revision; without it the editor aligns ids from its own document and the later changes.
+//! - `wordcraft:open` also takes `sync` (simultaneous editing, see `host_sync` in the UI crate): `wordcraft:collab-sync-state`, `wordcraft:collab-apply`, `wordcraft:collab-ids` (`{ from, count }`; `count` may be smaller than asked for, and `count: 0` with `error` and `code` means the server refused: `exhausted`, `user-cap`, `view-role`, `unsupported`, `unknown` are permanent (the commands waiting for ids are refused with the reason, no more asked for), `rate` and `store` are asked again once) and `wordcraft:collab-reject` (the server refused a change: the editor asks for a resync) come from the parent; `wordcraft:collab-changed` (`{ seq, region: "doc", payloadKind: "ops", data: { v: 1, ops }, baseRev }`) and `wordcraft:collab-id-lease` (`{ n }`) and `wordcraft:collab-resync` (`{ reason }`, the pages fell out of step: nothing is applied or sent until the host's new `collab-sync-state` with `reset: true`) go to it. A `collab-sync-state` carries `meta.ids` only when the host has the id table of that saved revision; without it the editor aligns ids from its own document and the later changes.
 //! - `wordcraft:open` also takes `live` (send `edited`, default false) and `keepView` (the document replaces the open one in place: its scroll, caret and zoom are put back on the new one as far as it has the places, default false).
 //! - `wordcraft:open` also takes `readOnly` (no edits, no dirty or save events, default false), `chrome` (false hides the ribbon, status bar and rulers, default true) and `zoomControls` (a floating zoom control while chrome is hidden, default false). They apply to that document only; a failed open restores the previous values. A save or table export of a read-only document fails with reason `read-only`.
 //! - `wordcraft:bytes-failed` (to the parent): `{ id, purpose, reason }`; `reason` is `not-ready`
@@ -309,8 +309,10 @@ impl Bridge {
             // Syncing: the file holds what the server confirmed (not my unconfirmed edits), and the ids
             // of its tables go to the host first, as the meta stored with this file.
             let synced = if is_save { app.sync_snapshot() } else { None };
+            let mut collab: Option<serde_json::Value> = None;
             let file = if let Some(made) = synced {
-                made.map(|(name, bytes, meta)| {
+                made.map(|(name, bytes, meta, rev)| {
+                    collab = Some(serde_json::json!({ "rev": rev, "meta": meta }));
                     if let Some(obj) = serde_json::to_string(&serde_json::json!({ "type": "wordcraft:collab-meta", "meta": meta })).ok().and_then(|s| js_sys::JSON::parse(&s).ok()) {
                         let _ = self.parent.post_message(&obj, &self.origin);
                     }
@@ -325,7 +327,7 @@ impl Bridge {
             } else {
                 app.snapshot_bytes()
             };
-            let sent = file.and_then(|(name, bytes)| self.post_bytes(&id, &purpose_text, &name, &bytes));
+            let sent = file.and_then(|(name, bytes)| self.post_bytes(&id, &purpose_text, &name, &bytes, collab.as_ref()));
             if let Err(e) = sent {
                 // The save marked the document saved before the file went out: the parent never
                 // got it, so the document has unsaved changes again.
@@ -341,16 +343,20 @@ impl Bridge {
         self.send(&[("type", "wordcraft:bytes-failed".into()), ("id", id.into()), ("purpose", purpose.into()), ("reason", reason.into())]);
     }
 
-    fn post_bytes(&self, id: &str, purpose: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
+    fn post_bytes(&self, id: &str, purpose: &str, name: &str, bytes: &[u8], collab: Option<&serde_json::Value>) -> Result<(), String> {
         let buffer = js_sys::Uint8Array::from(bytes).buffer();
-        let message = message(&[
+        let mut fields: Vec<(&str, JsValue)> = vec![
             ("type", "wordcraft:bytes".into()),
             ("id", id.into()),
             ("purpose", purpose.into()),
             ("name", name.into()),
             ("bytes", buffer.clone().into()),
-        ])
-        .ok_or_else(|| "couldn't build the message".to_string())?;
+        ];
+        // Simultaneous editing: the revision (and meta) of the document these bytes were made from.
+        if let Some(c) = collab.and_then(|c| serde_json::to_string(c).ok()).and_then(|s| js_sys::JSON::parse(&s).ok()) {
+            fields.push(("collab", c));
+        }
+        let message = message(&fields).ok_or_else(|| "couldn't build the message".to_string())?;
         self.parent
             .post_message_with_transfer(&message, &self.origin, &js_sys::Array::of1(&buffer))
             .map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))

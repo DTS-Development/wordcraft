@@ -43,7 +43,13 @@ pub struct HostSync {
     held: Vec<(String, Value)>,
     /// The server refused more ids (`collab-ids` with `count: 0`): why. No more are asked for.
     lease_denied: Option<String>,
+    /// A temporary refusal (`rate`, `store`): ask again at this time (ms), once.
+    lease_retry_at: Option<f64>,
+    lease_retried: bool,
 }
+
+/// Wait before asking again after a temporary refusal.
+const LEASE_RETRY_MS: f64 = 3000.0;
 
 /// Commands held at once while waiting for ids (more are refused).
 const HELD_MAX: usize = 16;
@@ -68,6 +74,8 @@ impl WordApp {
                 hs.resyncing = false;
                 hs.held.clear();
                 hs.lease_denied = None;
+                hs.lease_retry_at = None;
+                hs.lease_retried = false;
                 let had = self.session.sync.is_some() || hs.reset_pending.is_some();
                 hs.on = m.get("sync").and_then(Value::as_bool) == Some(true) || had;
                 if !hs.on {
@@ -118,17 +126,36 @@ impl WordApp {
                 let count = num("count").unwrap_or(0);
                 self.host_sync.lease_out = false;
                 if count == 0 {
-                    // The server has no more ids to give (id space or per-user limit): the held commands are refused.
-                    let why = m.get("reason").and_then(Value::as_str).unwrap_or("the server has no more ids to give").to_string();
-                    self.host_sync.lease_denied = Some(why.clone());
-                    if !self.host_sync.held.is_empty() {
+                    // The server refused the lease (`error`, with a machine-readable `code`).
+                    let code = m.get("code").and_then(Value::as_str).unwrap_or("unknown");
+                    let detail = m.get("error").or_else(|| m.get("reason")).and_then(Value::as_str).unwrap_or("the server gave no ids");
+                    let why = match code {
+                        "exhausted" => "the document has no more ids to give out".to_string(),
+                        "user-cap" => "you have used up your share of ids in this document".to_string(),
+                        "view-role" => "this page is view-only".to_string(),
+                        _ => detail.to_string(),
+                    };
+                    let temporary = matches!(code, "rate" | "store");
+                    if temporary && !self.host_sync.lease_retried {
+                        // Once more in a few seconds; the held commands keep waiting.
+                        self.host_sync.lease_retried = true;
+                        self.host_sync.lease_retry_at = Some(crate::now_ms() + LEASE_RETRY_MS);
+                    } else {
+                        // Permanent (no more asking), or the retry failed too (asked again later by the usual rule).
+                        if !temporary {
+                            self.host_sync.lease_denied = Some(why.clone());
+                        }
                         let n = std::mem::take(&mut self.host_sync.held).len();
-                        self.status(format!("{n} command(s) could not run: {why}."));
+                        if n > 0 {
+                            self.status(format!("{n} command(s) could not run: {why}."));
+                        }
                     }
                 } else if let (Some(from), Some(sync)) = (num("from"), self.session.sync.as_mut()) {
                     // The grant may be smaller than asked for: only `count` ids are ours.
                     sync.ids.add_lease(from, count);
                     self.host_sync.lease_denied = None;
+                    self.host_sync.lease_retried = false;
+                    self.host_sync.lease_retry_at = None;
                     // Run the held commands now that ids are here (one that runs dry again is held again).
                     for (id, params) in std::mem::take(&mut self.host_sync.held) {
                         if let Err(e) = self.run(&id, params) {
@@ -234,7 +261,7 @@ impl WordApp {
             return false;
         }
         self.host_sync.held.push((id.to_string(), params.clone()));
-        if !self.host_sync.lease_out {
+        if !self.host_sync.lease_out && self.host_sync.lease_retry_at.is_none() {
             self.host_sync.lease_out = true;
             self.host_sync.outbox.push(json!({ "type": "wordcraft:collab-id-lease", "n": LEASE }));
         }
@@ -252,7 +279,7 @@ impl WordApp {
 
     /// The document as the server has confirmed it, saved, with the `meta` the host stores beside it
     /// (`collab-meta`). Unconfirmed edits stay out of the file. `None` when the page isn't syncing.
-    pub fn sync_snapshot(&self) -> Option<Result<(String, Vec<u8>, Value), String>> {
+    pub fn sync_snapshot(&self) -> Option<Result<(String, Vec<u8>, Value, u64), String>> {
         let sync = self.session.sync.as_ref()?;
         let mut doc = self.session.doc.clone();
         let made = (|| {
@@ -262,7 +289,8 @@ impl WordApp {
             let password = self.session.password.as_ref().map(wordcraft_engine::Password::as_str);
             let opts = wordcraft_engine::cmd::file::export_options(&self.session, &json!({}));
             let bytes = wordcraft_engine::io::save_bytes_with(&name, &doc, password, &opts)?;
-            Ok((name, bytes, json!({ "ids": ids })))
+            // `rev`: the confirmed revision these bytes hold (made in one go, so no change slips in between).
+            Ok((name, bytes, json!({ "ids": ids }), sync.rev()))
         })();
         Some(made)
     }
@@ -273,7 +301,11 @@ impl WordApp {
             return;
         }
         let Some(sync) = self.session.sync.as_mut() else { return };
-        if !self.host_sync.lease_out && self.host_sync.lease_denied.is_none() && sync.ids.is_low() {
+        let retry_due = self.host_sync.lease_retry_at.is_some_and(|t| crate::now_ms() >= t);
+        if retry_due {
+            self.host_sync.lease_retry_at = None;
+        }
+        if !self.host_sync.lease_out && self.host_sync.lease_denied.is_none() && self.host_sync.lease_retry_at.is_none() && (retry_due || (sync.ids.is_low() && !self.host_sync.lease_retried)) {
             self.host_sync.lease_out = true;
             self.host_sync.outbox.push(json!({ "type": "wordcraft:collab-id-lease", "n": LEASE }));
         }
@@ -447,15 +479,79 @@ mod tests {
         drain_ids(&mut a);
         assert_eq!(a.run("review.newComment", json!({"text": "note"})).unwrap()["pending"], "ids");
         a.host_sync.outbox.clear();
-        a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-ids", "from": 0, "count": 0, "reason": "id-exhausted" }));
+        a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-ids", "from": 0, "count": 0, "error": "id-exhausted: no ids left", "code": "exhausted" }));
         a.pump_sync();
         assert!(a.session.doc.comments.is_empty(), "the held command was refused");
-        assert!(status_text(&a).contains("id-exhausted"), "the reason is shown: {}", status_text(&a));
+        assert!(status_text(&a).contains("no more ids"), "the reason is shown: {}", status_text(&a));
         assert!(a.run("review.newComment", json!({"text": "again"})).is_err(), "later ones fail instead of waiting");
-        assert!(status_text(&a).contains("id-exhausted"));
+        assert!(status_text(&a).contains("no more ids"));
         a.pump_sync();
         assert_eq!(lease_requests(&a), 0, "no more leases are asked for");
         // Typing needs no ids and goes on.
         a.run("text.insert", json!({"text": "x"})).unwrap();
+    }
+
+    /// Your own cap and an unknown code are permanent too; the message says which.
+    #[test]
+    fn a_user_cap_is_permanent_and_says_so() {
+        let mut a = joined();
+        a.run("text.insert", json!({"text": "word"})).unwrap();
+        drain_ids(&mut a);
+        assert_eq!(a.run("review.newComment", json!({"text": "note"})).unwrap()["pending"], "ids");
+        a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-ids", "from": 0, "count": 0, "error": "cap", "code": "user-cap" }));
+        a.pump_sync();
+        assert!(status_text(&a).contains("your share"), "{}", status_text(&a));
+        a.host_sync.outbox.clear();
+        a.pump_sync();
+        assert_eq!(lease_requests(&a), 0);
+    }
+
+    /// A temporary refusal (`rate`, `store`) is asked again once after a pause; the command keeps waiting and
+    /// then runs. A second refusal rejects it.
+    #[test]
+    fn a_temporary_refusal_is_retried_once() {
+        let mut a = joined();
+        a.run("text.insert", json!({"text": "word"})).unwrap();
+        drain_ids(&mut a);
+        assert_eq!(a.run("review.newComment", json!({"text": "note"})).unwrap()["pending"], "ids");
+        a.host_sync.outbox.clear();
+        a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-ids", "from": 0, "count": 0, "error": "slow down", "code": "rate" }));
+        a.pump_sync();
+        assert_eq!(lease_requests(&a), 0, "not at once");
+        assert!(a.session.doc.comments.is_empty() && status_text(&a).contains("Waiting"), "the command keeps waiting");
+        a.host_sync.lease_retry_at = Some(0.0);
+        a.pump_sync();
+        assert_eq!(lease_requests(&a), 1, "asked again after the pause");
+        a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-ids", "from": 7000, "count": 4096 }));
+        a.pump_sync();
+        assert_eq!(a.session.doc.comments.len(), 1, "it ran once the ids came");
+        // Refused twice in a row: rejected, with the server's words.
+        drain_ids(&mut a);
+        assert_eq!(a.run("review.newComment", json!({"text": "two"})).unwrap()["pending"], "ids");
+        for _ in 0..2 {
+            a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-ids", "from": 0, "count": 0, "error": "store down", "code": "store" }));
+            a.pump_sync();
+            a.host_sync.lease_retry_at = None;
+        }
+        assert_eq!(a.session.doc.comments.len(), 1);
+        assert!(status_text(&a).contains("store down"), "{}", status_text(&a));
+    }
+
+    /// A `collab-apply` with no changes still carries the floor; the saved bytes name the confirmed revision.
+    #[test]
+    fn floor_alone_is_taken_and_snapshots_name_their_revision() {
+        let mut a = joined();
+        a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-apply", "changes": [], "floor": 0 }));
+        a.pump_sync();
+        assert!(!a.host_sync.resyncing);
+        let change = |rev: u64| json!({ "rev": rev, "baseRev": rev - 1, "own": false, "seq": 1, "data": { "v": 1, "ops": [] } });
+        a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-apply", "changes": [change(1), change(2)], "floor": 1 }));
+        a.pump_sync();
+        let (_, _, meta, rev) = a.sync_snapshot().unwrap().unwrap();
+        assert_eq!(rev, 2, "the snapshot is of the revision the page has confirmed");
+        assert!(meta.get("ids").is_some());
+        a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-apply", "changes": [change(3)], "floor": 2 }));
+        a.pump_sync();
+        assert_eq!(a.sync_snapshot().unwrap().unwrap().3, 3);
     }
 }
