@@ -46,6 +46,6 @@ done
 cd "$root"
 tmp_cmds="$(mktemp)"
 trap 'rm -f "$stamp" "$tmp_cmds"' EXIT
-cargo run -q -p wordcraft-ui-egui --example commands_json > "$tmp_cmds"
+cargo run -q --locked -p wordcraft-ui-egui --example commands_json > "$tmp_cmds"
 chmod 644 "$tmp_cmds"
 mv "$tmp_cmds" "$root/dist/web/commands.json"
