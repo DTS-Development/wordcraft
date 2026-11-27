@@ -185,6 +185,19 @@ pub fn record(ctx: &Context, title: &str, level: u8, width: f32) {
     });
 }
 
+/// The groups `tab` drew last frame, in order (tests: which groups the policy left on the ribbon).
+#[cfg(test)]
+pub fn drawn_titles(ctx: &Context, tab: &str) -> Vec<String> {
+    ctx.data(|d| d.get_temp::<Measured>(measured_id()).and_then(|m| m.order.get(tab).cloned())).unwrap_or_default()
+}
+
+/// Width of group `title` of `tab` drawn as designed, as last measured (tests).
+#[cfg(test)]
+pub fn width_of(ctx: &Context, tab: &str, title: &str) -> Option<f32> {
+    ctx.data(|d| d.get_temp::<Measured>(measured_id()))
+        .and_then(|m| m.widths.iter().find(|(k, _)| k.0 == tab && k.2 == title && k.3 == FULL).map(|(_, w)| *w))
+}
+
 /// The row is drawn: remember its group order for the next frame's plan.
 pub fn end(ctx: &Context) {
     let changed = ctx.data_mut(|d| {

@@ -620,7 +620,7 @@ pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
 
 /// Whether the host's policy turned off the zoom-in button, the slider and the zoom-out button
 /// (reading zoom is one command for all three).
-fn zoom_off(app: &WordApp, reading: bool) -> (bool, bool, bool) {
+pub(crate) fn zoom_off(app: &WordApp, reading: bool) -> (bool, bool, bool) {
     let off = |id: &str| app.host_refusal(id, &json!({"value": 100.0})).is_err();
     if reading {
         let r = off("view.readTextSize");
