@@ -11,9 +11,8 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use wordcraft_collab::{Entry, WordOp};
 
-/// Ids asked for per lease, and the stock below which another is asked for.
+/// Ids asked for per lease. Another is asked for when a quarter of the biggest lease received is left.
 const LEASE: u64 = 4096;
-const LEASE_LOW: u64 = 1024;
 
 /// What the host said about the saved revision the document is reopened at.
 struct Reset {
@@ -40,7 +39,14 @@ pub struct HostSync {
     /// The pages fell out of step and `collab-resync` went out: nothing is applied or sent until the
     /// host's new `collab-sync-state` (reset) arrives.
     resyncing: bool,
+    /// Commands that needed ids when the lease ran dry, held until the next lease arrives.
+    held: Vec<(String, Value)>,
+    /// The server refused more ids (`collab-ids` with `count: 0`): why. No more are asked for.
+    lease_denied: Option<String>,
 }
+
+/// Commands held at once while waiting for ids (more are refused).
+const HELD_MAX: usize = 16;
 
 impl WordApp {
     /// Handle the host's sync messages, then queue what goes out. Cheap when sync is not in use.
@@ -60,6 +66,8 @@ impl WordApp {
                 hs.ready = false;
                 hs.lease_out = false;
                 hs.resyncing = false;
+                hs.held.clear();
+                hs.lease_denied = None;
                 let had = self.session.sync.is_some() || hs.reset_pending.is_some();
                 hs.on = m.get("sync").and_then(Value::as_bool) == Some(true) || had;
                 if !hs.on {
@@ -107,10 +115,27 @@ impl WordApp {
                 self.resync(&format!("the server refused a change ({reason})"));
             }
             Some("wordcraft:collab-ids") => {
-                if let (Some(from), Some(count), Some(sync)) = (num("from"), num("count"), self.session.sync.as_mut()) {
-                    sync.ids.add_lease(from, count);
-                }
+                let count = num("count").unwrap_or(0);
                 self.host_sync.lease_out = false;
+                if count == 0 {
+                    // The server has no more ids to give (id space or per-user limit): the held commands are refused.
+                    let why = m.get("reason").and_then(Value::as_str).unwrap_or("the server has no more ids to give").to_string();
+                    self.host_sync.lease_denied = Some(why.clone());
+                    if !self.host_sync.held.is_empty() {
+                        let n = std::mem::take(&mut self.host_sync.held).len();
+                        self.status(format!("{n} command(s) could not run: {why}."));
+                    }
+                } else if let (Some(from), Some(sync)) = (num("from"), self.session.sync.as_mut()) {
+                    // The grant may be smaller than asked for: only `count` ids are ours.
+                    sync.ids.add_lease(from, count);
+                    self.host_sync.lease_denied = None;
+                    // Run the held commands now that ids are here (one that runs dry again is held again).
+                    for (id, params) in std::mem::take(&mut self.host_sync.held) {
+                        if let Err(e) = self.run(&id, params) {
+                            self.status(e);
+                        }
+                    }
+                }
             }
             _ => {}
         }
@@ -193,6 +218,30 @@ impl WordApp {
         self.status("Simultaneous editing is catching up with the server.".to_string());
     }
 
+    /// A command just failed: if it was for lack of ids, hold it until the next lease and say so (`true`);
+    /// when the server already refused more ids, the failure stands and the reason shows (`false`).
+    pub(crate) fn hold_for_ids(&mut self, id: &str, params: &Value) -> bool {
+        let Some(sync) = self.session.sync.as_ref() else { return false };
+        if !sync.ids.take_starved() {
+            return false;
+        }
+        if let Some(why) = self.host_sync.lease_denied.clone() {
+            self.status(format!("{id} could not run: {why}."));
+            return false;
+        }
+        if self.host_sync.held.len() >= HELD_MAX {
+            self.status("Too many commands are waiting for ids from the server.".to_string());
+            return false;
+        }
+        self.host_sync.held.push((id.to_string(), params.clone()));
+        if !self.host_sync.lease_out {
+            self.host_sync.lease_out = true;
+            self.host_sync.outbox.push(json!({ "type": "wordcraft:collab-id-lease", "n": LEASE }));
+        }
+        self.status("Waiting for the server to give out more ids; the command runs as soon as they arrive.".to_string());
+        true
+    }
+
     /// The document can no longer be kept in step: stop sending, tell the user.
     fn sync_failed(&mut self, why: &str) {
         log::error!("simultaneous editing stopped: {why}");
@@ -224,7 +273,7 @@ impl WordApp {
             return;
         }
         let Some(sync) = self.session.sync.as_mut() else { return };
-        if !self.host_sync.lease_out && sync.ids.available() < LEASE_LOW {
+        if !self.host_sync.lease_out && self.host_sync.lease_denied.is_none() && sync.ids.is_low() {
             self.host_sync.lease_out = true;
             self.host_sync.outbox.push(json!({ "type": "wordcraft:collab-id-lease", "n": LEASE }));
         }
@@ -335,5 +384,78 @@ mod tests {
         assert!(text(&a).contains("mine") && text(&a).contains("more"), "edits re-laid after the reset: {}", text(&a));
         assert!(a.host_sync.outbox.iter().any(|m| m["type"] == "wordcraft:collab-changed"), "and sent again");
         assert!(a.host_sync.outbox.iter().all(|m| m["type"] != "wordcraft:collab-resync"));
+    }
+
+    fn drain_ids(a: &mut WordApp) {
+        while a.session.sync.as_ref().unwrap().ids.take().is_some() {}
+        a.session.sync.as_ref().unwrap().ids.clear_starved();
+    }
+    fn lease_requests(a: &WordApp) -> usize {
+        a.host_sync.outbox.iter().filter(|m| m["type"] == "wordcraft:collab-id-lease").count()
+    }
+    fn status_text(a: &WordApp) -> String {
+        a.status_msg.as_ref().map(|s| s.0.clone()).unwrap_or_default()
+    }
+
+    /// A new lease is asked for when a quarter of the biggest lease is left, whatever size the server gave.
+    #[test]
+    fn a_new_lease_is_asked_for_before_the_old_one_runs_out() {
+        let mut a = joined();
+        a.host_sync.outbox.clear();
+        // The joined page holds 4096: nothing is asked for until under 1024 are left.
+        for _ in 0..3000 {
+            a.session.sync.as_ref().unwrap().ids.take();
+        }
+        a.pump_sync();
+        assert_eq!(lease_requests(&a), 0);
+        for _ in 0..100 {
+            a.session.sync.as_ref().unwrap().ids.take();
+        }
+        a.pump_sync();
+        assert_eq!(lease_requests(&a), 1, "under a quarter left: ask now");
+        // A smaller grant than asked for (count 40) counts as is: the quarter is the biggest lease received.
+        a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-ids", "from": 90000, "count": 40 }));
+        a.pump_sync();
+        assert_eq!(a.session.sync.as_ref().unwrap().ids.available(), 996 + 40);
+    }
+
+    /// With no ids left a command that needs one waits for the next lease and then runs; it does not fail.
+    #[test]
+    fn a_command_waits_for_ids_instead_of_failing() {
+        let mut a = joined();
+        a.run("text.insert", json!({"text": "word"})).unwrap();
+        a.host_sync.outbox.clear();
+        drain_ids(&mut a);
+        let r = a.run("review.newComment", json!({"text": "note"})).expect("held, not failed");
+        assert_eq!(r["pending"], "ids");
+        assert!(a.session.doc.comments.is_empty(), "nothing happened yet");
+        assert_eq!(lease_requests(&a), 1, "a lease is asked for right away");
+        a.pump_sync();
+        assert_eq!(lease_requests(&a), 1, "and only once");
+        a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-ids", "from": 5000, "count": 4096 }));
+        a.pump_sync();
+        assert_eq!(a.session.doc.comments.len(), 1, "the held command ran when the ids came");
+        assert!(a.host_sync.outbox.iter().any(|m| m["type"] == "wordcraft:collab-changed"));
+    }
+
+    /// When the server has no more ids (id space used up or the per-user limit), the held command is refused
+    /// with the reason, later ones fail with it, and no more leases are asked for.
+    #[test]
+    fn a_refused_lease_rejects_the_held_command_with_a_reason() {
+        let mut a = joined();
+        a.run("text.insert", json!({"text": "word"})).unwrap();
+        drain_ids(&mut a);
+        assert_eq!(a.run("review.newComment", json!({"text": "note"})).unwrap()["pending"], "ids");
+        a.host_sync.outbox.clear();
+        a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-ids", "from": 0, "count": 0, "reason": "id-exhausted" }));
+        a.pump_sync();
+        assert!(a.session.doc.comments.is_empty(), "the held command was refused");
+        assert!(status_text(&a).contains("id-exhausted"), "the reason is shown: {}", status_text(&a));
+        assert!(a.run("review.newComment", json!({"text": "again"})).is_err(), "later ones fail instead of waiting");
+        assert!(status_text(&a).contains("id-exhausted"));
+        a.pump_sync();
+        assert_eq!(lease_requests(&a), 0, "no more leases are asked for");
+        // Typing needs no ids and goes on.
+        a.run("text.insert", json!({"text": "x"})).unwrap();
     }
 }

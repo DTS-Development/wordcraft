@@ -1028,7 +1028,16 @@ impl WordApp {
             return r;
         }
         let applied = applied_font(id, &params);
+        // Simultaneous editing: a command that fails for lack of leased ids is held, not failed.
+        let for_ids = self.session.sync.as_ref().map(|s| {
+            s.ids.clear_starved();
+            params.clone()
+        });
         let r = self.execute_user(id, params);
+        let r = match (r, for_ids) {
+            (Err(_), Some(p)) if self.hold_for_ids(id, &p) => Ok(json!({"pending": "ids"})),
+            (r, _) => r,
+        };
         // A save error already on the status line is the reason to see; the refusal shows otherwise.
         if let (Some(e), true) = (refused, r.is_ok()) {
             self.status(e);

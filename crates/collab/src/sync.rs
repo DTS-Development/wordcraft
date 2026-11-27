@@ -26,6 +26,10 @@ struct PoolInner {
     ranges: VecDeque<(u64, u64)>,
     /// 구간이 모자라 id를 못 내준 적이 있다(그 편집의 op는 버려야 한다).
     exhausted: bool,
+    /// `take`가 빈손으로 돌아간 적이 있다(그 명령을 새 임대가 올 때까지 들고 있어야 한다).
+    starved: bool,
+    /// 지금까지 받은 가장 큰 임대(미리 요청할 기준: 이것의 1/4 아래로 남으면 새로 요청).
+    biggest_lease: u64,
 }
 
 impl IdPool {
@@ -34,11 +38,25 @@ impl IdPool {
     }
     pub fn add_lease(&mut self, from: u64, count: u64) {
         if count > 0 {
-            self.lock().ranges.push_back((from, from + count));
+            let mut p = self.lock();
+            p.ranges.push_back((from, from + count));
+            p.biggest_lease = p.biggest_lease.max(count);
         }
     }
     pub fn available(&self) -> u64 {
         self.lock().ranges.iter().map(|(a, b)| b - a).sum()
+    }
+    /// 남은 id가 지금까지 받은 가장 큰 임대의 1/4 아래다: 바닥나기 전에 새 임대를 요청할 때.
+    pub fn is_low(&self) -> bool {
+        let big = self.lock().biggest_lease;
+        self.available() < (big / 4).max(1)
+    }
+    /// 빈손으로 돌아간 적이 있는지 알려 주고 지운다.
+    pub fn take_starved(&self) -> bool {
+        std::mem::take(&mut self.lock().starved)
+    }
+    pub fn clear_starved(&self) {
+        self.lock().starved = false;
     }
     /// 다음 id. 모자라면 `None`(`exhausted`는 건드리지 않는다).
     pub fn take(&self) -> Option<u64> {
@@ -50,6 +68,7 @@ impl IdPool {
             }
             p.ranges.pop_front();
         }
+        p.starved = true;
         None
     }
     /// 문서가 새 part·목록·주석 id를 이 구간에서 뽑게 하는 원천.
