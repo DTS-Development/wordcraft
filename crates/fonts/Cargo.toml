@@ -20,3 +20,7 @@ wuff = { workspace = true }
 unicode-bidi = { workspace = true }
 unicode-script = { workspace = true }
 log = { workspace = true }
+
+[build-dependencies]
+# build.rs reads the names and the character map of the fonts a web build leaves out (`CRAFT_FONTS_EMBED=base`).
+skrifa = { workspace = true }

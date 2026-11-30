@@ -36,6 +36,51 @@ pub struct CraftFont {
     pub bytes: &'static [u8],
 }
 
+/// A craft-fonts font a web build left out of the binary (`CRAFT_FONTS_EMBED=base`, see
+/// `build.rs`): what is known of the file without having it. The web app serves the file beside
+/// itself and fetches it the first time a document needs the family ([`FontDb::want_lazy`],
+/// [`FontDb::take_wanted`], [`FontDb::add_lazy`]); until then text is drawn with a fallback face.
+#[derive(Debug)]
+pub struct LazyFont {
+    /// The family as the manifest names it (what the substitution chains name too).
+    pub family: &'static str,
+    pub style: &'static str,
+    /// ISO 15924 scripts the font is for, e.g. `"Kore"`.
+    pub scripts: &'static [&'static str],
+    /// The file's path under the font set (`fonts/carlito/Carlito-Bold.ttf`), which is also the
+    /// URL, relative to the page, the web app fetches it from.
+    pub path: &'static str,
+    /// Its manifest line number: where it stands among the craft-fonts faces once loaded.
+    pub order: usize,
+    /// The file's own family names when they differ from `family`.
+    pub names: &'static [&'static str],
+    /// The family's names in other languages: (language tag, name), as in [`LocalName`].
+    pub local: &'static [(&'static str, &'static str)],
+    /// The file's weight (400 = regular) and whether it is italic.
+    pub weight: f32,
+    pub italic: bool,
+    /// An East Asian font ([`FontFace::is_east_asian`]).
+    pub east_asian: bool,
+    /// The characters the file maps, as sorted, disjoint, inclusive ranges.
+    pub coverage: &'static [(u32, u32)],
+}
+
+impl LazyFont {
+    /// Does the file map `c` to a glyph?
+    pub fn covers(&self, c: char) -> bool {
+        let cp = c as u32;
+        let i = self.coverage.partition_point(|r| r.1 < cp);
+        self.coverage.get(i).is_some_and(|r| r.0 <= cp)
+    }
+
+    /// Is `name` one of the family's names (the manifest's, the file's own, or a localized one)?
+    pub fn named(&self, name: &str) -> bool {
+        self.family.eq_ignore_ascii_case(name)
+            || self.names.iter().any(|n| n.eq_ignore_ascii_case(name))
+            || self.local.iter().any(|(_, n)| n.eq_ignore_ascii_case(name))
+    }
+}
+
 include!(concat!(env!("OUT_DIR"), "/craft_fonts.rs"));
 
 /// The craft-fonts faces for Japanese (`"Jpan"`), in manifest order. Empty without craft-fonts.
