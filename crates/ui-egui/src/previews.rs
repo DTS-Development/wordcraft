@@ -168,6 +168,15 @@ impl Previews {
             let mut f: Vec<String> = db.families_in_except(lang, &db.bundled_without_hangul()).into_iter().filter(|f| !f.starts_with('.')).collect();
             #[cfg(not(feature = "ppm-host"))]
             let mut f: Vec<String> = db.families_in(lang).into_iter().filter(|f| !f.starts_with('.')).collect();
+            // A build that leaves the font set out of the binary still offers its families:
+            // choosing one fetches it (the PPM list, as above, only those that draw Hangul).
+            let local = db.localized_names(lang);
+            for family in db.lazy_families(|font| !cfg!(feature = "ppm-host") || font.covers('\u{AC00}')) {
+                let shown = local.iter().find(|(e, _)| e.eq_ignore_ascii_case(&family)).map_or(family, |(_, l)| l.clone());
+                if !f.iter().any(|x| x.eq_ignore_ascii_case(&shown)) {
+                    f.push(shown);
+                }
+            }
             let theme = [wordcraft_doc::styles::BODY_FONT, wordcraft_doc::styles::HEADING_FONT];
             for w in theme {
                 if !f.iter().any(|x| x == w) {
@@ -211,9 +220,12 @@ impl Previews {
     pub fn east_asian_families(&mut self) -> Vec<String> {
         self.families();
         if self.east_asian.is_none() {
-            let mut f: Vec<String> = wordcraft_fonts::FontDb::global()
+            let db = wordcraft_fonts::FontDb::global();
+            // With the East Asian families the build left out of the binary (fetched when chosen).
+            let mut f: Vec<String> = db
                 .east_asian_families()
                 .into_iter()
+                .chain(db.lazy_families(|font| font.east_asian))
                 .filter(|f| !f.starts_with('.'))
                 .map(|f| self.local_names.get(&f.to_lowercase()).cloned().unwrap_or(f))
                 .collect();
@@ -243,6 +255,9 @@ impl Previews {
     pub fn fonts_changed(&mut self, ctx: &egui::Context, families: impl Iterator<Item = String>) {
         self.families = None;
         self.east_asian = None;
+        // Style and other previews drawn with a fallback face (the font was still being fetched)
+        // are drawn again.
+        self.tex.clear();
         ctx.data_mut(|d| {
             for f in families {
                 d.remove::<TextureHandle>(egui::Id::new(format!("font:{f}")));

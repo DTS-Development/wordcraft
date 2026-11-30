@@ -785,6 +785,10 @@ fn lookup_family<'f>(doc: &Document, font: &'f str) -> &'f str {
         && !wordcraft_doc::symbol_fonts::is_symbol_font(font)
         && !db.has_family(font)
         && !db.has_family(wordcraft_fonts::word::charset_base_family(font))
+        // A font the web build is fetching is not a missing one: it keeps its name, and is
+        // drawn with its substitute until it arrives.
+        && !db.want_lazy(font)
+        && !db.want_lazy(wordcraft_fonts::word::charset_base_family(font))
     {
         MISSING_ROMAN_FONT
     } else {

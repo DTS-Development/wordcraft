@@ -306,7 +306,8 @@ fn font(s: &mut Session, v: &Value) -> CmdResult {
     let ea = east_asia.or_else(|| {
         name.clone().filter(|n| {
             let r = wordcraft_fonts::word::resolve(n, false, false);
-            !r.substituted && r.face.is_east_asian()
+            // A font the web build fetches on demand isn't there the first time it is chosen.
+            (!r.substituted && r.face.is_east_asian()) || wordcraft_fonts::FontDb::global().lazy_east_asian(n)
         })
     });
     apply(s, &|c| {

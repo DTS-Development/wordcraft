@@ -12,6 +12,7 @@ use skrifa::raw::FileRef;
 use skrifa::string::StringId;
 use skrifa::{GlyphId, MetadataProvider};
 
+pub(crate) mod lazy;
 pub(crate) mod user;
 pub use user::{FONT_FILE_EXTS, FontFormat, Installed, MAX_FONT_FILE_BYTES, UserFont, UserFontError, decode_font_file, is_font_file_name, sniff};
 
@@ -342,6 +343,8 @@ pub struct FontDb {
     catalog: RwLock<Vec<CatalogEntry>>,
     /// Fonts the user added at run time, and the folder they are stored in (#582).
     user: RwLock<user::UserFonts>,
+    /// The fonts a web build left out of the binary and fetches when needed ([`crate::LazyFont`]).
+    lazy: lazy::Lazy,
     /// Bumped whenever user fonts are added or removed ([`FontDb::generation`]).
     generation: AtomicU64,
     /// The folders the system font scan reads (the platform's font folders for [`FontDb::global`]).
@@ -598,14 +601,26 @@ const RUN_FALLBACK_CACHE_CHARS: usize = 1 << 20;
 /// family, upright, nearest to regular weight.
 fn fallback_order(faces: &[Arc<FontFace>], exclude: u32, rtl: bool, complex: Option<char>) -> Vec<&Arc<FontFace>> {
     let mut order: Vec<&Arc<FontFace>> = faces.iter().filter(|f| f.id != exclude).collect();
-    let rank =
-        |f: &FontFace| if rtl { RTL_FALLBACKS.iter().position(|n| f.family.eq_ignore_ascii_case(n)).unwrap_or(RTL_FALLBACKS.len()) } else { 0 };
-    let shaping = |f: &FontFace| match complex {
-        Some(c) => (!f.has_layout_tables(), crate::fallback_rank(c, &f.family)),
+    order.sort_by_key(|f| face_fallback_key(f, rtl, complex));
+    order
+}
+
+/// What the fallback order sorts by ([`fallback_order`]); faces with equal keys stay in load order.
+type FallbackKey = (usize, (bool, usize), bool, bool, i32);
+
+/// The fallback order's key for a face of `family`: `layout_tables` says whether it has OpenType
+/// layout tables (asked only for a complex-script character).
+fn fallback_key(family: &str, layout_tables: impl FnOnce() -> bool, italic: bool, weight: f32, rtl: bool, complex: Option<char>) -> FallbackKey {
+    let rank = if rtl { RTL_FALLBACKS.iter().position(|n| family.eq_ignore_ascii_case(n)).unwrap_or(RTL_FALLBACKS.len()) } else { 0 };
+    let shaping = match complex {
+        Some(c) => (!layout_tables(), crate::fallback_rank(c, family)),
         None => (false, 0),
     };
-    order.sort_by_key(|f| (rank(f), shaping(f), !f.family.eq_ignore_ascii_case(FALLBACK_FAMILY), f.italic, (f.weight - 400.0).abs() as i32));
-    order
+    (rank, shaping, !family.eq_ignore_ascii_case(FALLBACK_FAMILY), italic, (weight - 400.0).abs() as i32)
+}
+
+fn face_fallback_key(f: &FontFace, rtl: bool, complex: Option<char>) -> FallbackKey {
+    fallback_key(&f.family, || f.has_layout_tables(), f.italic, f.weight, rtl, complex)
 }
 
 const FALLBACK_CACHE_MAX: usize = 20_000;
@@ -962,18 +977,25 @@ impl FontDb {
     /// Arabic, so Arabic and Persian text draws without system fonts (#1652) (all empty without
     /// `CRAFT_FONTS_DIR`), whose system font scan reads `font_dirs`.
     pub fn with_font_dirs(font_dirs: Vec<std::path::PathBuf>) -> Self {
-        let mut faces = Vec::new();
-        let others = crate::CRAFT_FONTS.iter().filter(|f| !f.scripts.contains(&"Jpan"));
         // The PPM set is Korean first: hanja and kana in a Korean document keep the Korean face
-        // they had before the set held a Japanese one, which only catches what the others lack.
-        #[cfg(feature = "ppm-host")]
-        let craft = others.chain(crate::japanese_document_fonts()).map(|f| f.bytes);
-        #[cfg(not(feature = "ppm-host"))]
-        let craft = crate::japanese_document_fonts().into_iter().chain(others).map(|f| f.bytes);
-        for data in BUNDLED.iter().copied().chain(craft) {
+        // they had before the set held a Japanese one, which only catches what the others lack
+        // ([`lazy::craft_rank`] is that order).
+        let craft = crate::CRAFT_FONTS.iter().zip(crate::CRAFT_ORDER).map(|(f, order)| (lazy::craft_rank(f.scripts, f.family, f.style, *order), f.bytes));
+        Self::with_fonts(font_dirs, craft.collect(), crate::LAZY_FONTS)
+    }
+
+    /// [`FontDb::with_font_dirs`] with the craft-fonts faces given: the embedded ones (each with
+    /// its place in the load order) and the ones left out of the binary (`lazy`).
+    pub(crate) fn with_fonts(font_dirs: Vec<std::path::PathBuf>, mut craft: Vec<(lazy::CraftRank, &'static [u8])>, lazy: &'static [crate::LazyFont]) -> Self {
+        let mut faces = Vec::new();
+        let mut places = Vec::new();
+        craft.sort_by_key(|(rank, _)| *rank);
+        let bundled = BUNDLED.iter().enumerate().map(|(i, data)| ((0u8, (false, false, false, i)), *data));
+        for (place, data) in bundled.chain(craft.into_iter().map(|(rank, data)| ((1u8, rank), data))) {
             for f in enumerate_faces(data) {
                 if let Some(mut face) = make_face(FontBytes::Static(data), f.index, f.family, f.style, f.legacy, f.coords) {
                     face.local_names = f.local;
+                    places.push((face.id, place));
                     faces.push(Arc::new(face));
                 }
             }
@@ -987,6 +1009,7 @@ impl FontDb {
             #[cfg(not(target_arch = "wasm32"))]
             catalog: RwLock::new(Vec::new()),
             user: RwLock::new(user::UserFonts::default()),
+            lazy: lazy::Lazy::new(lazy, places),
             generation: AtomicU64::new(0),
             font_dirs,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1079,6 +1102,8 @@ impl FontDb {
         for c in self.read_catalog().iter() {
             add(&c.local);
         }
+        // A family left out of the binary is listed by the same name before it is fetched.
+        add(&self.lazy_local_names());
         v
     }
 
@@ -1637,22 +1662,15 @@ impl FontDb {
     /// The best loaded face covering `c`, and the number of loaded faces it was chosen from.
     fn loaded_fallback(&self, c: char, exclude: u32) -> (Option<Arc<FontFace>>, usize) {
         let faces = self.read_faces();
-        let mut order: Vec<&Arc<FontFace>> = faces.iter().filter(|f| f.id != exclude).collect();
         // Right-to-left letters prefer a font made for the script, so a word isn't split across
         // fonts (that breaks Arabic joining).
-        let rank = |f: &FontFace| {
-            if crate::is_rtl(c) || arabic_block(c) {
-                RTL_FALLBACKS.iter().position(|n| f.family.eq_ignore_ascii_case(n)).unwrap_or(RTL_FALLBACKS.len())
-            } else {
-                0
-            }
-        };
+        let rtl = crate::is_rtl(c) || arabic_block(c);
         // Complex scripts (Myanmar, Khmer, Indic…): a font with OpenType layout tables, preferring
         // the script's own families, so syllables reorder and stack (#604).
-        let complex = crate::needs_layout_tables(c);
-        let shaping = |f: &FontFace| if complex { (!f.has_layout_tables(), crate::fallback_rank(c, &f.family)) } else { (false, 0) };
-        order.sort_by_key(|f| (rank(f), shaping(f), !f.family.eq_ignore_ascii_case(FALLBACK_FAMILY), f.italic, (f.weight - 400.0).abs() as i32));
-        (order.into_iter().find(|f| f.covers(c)).cloned(), faces.len())
+        let complex = crate::needs_layout_tables(c).then_some(c);
+        let found = fallback_order(&faces, exclude, rtl, complex).into_iter().find(|f| f.covers(c)).cloned();
+        self.want_lazy_fallback(found.as_deref(), &|l| l.covers(c), rtl, complex);
+        (found, faces.len())
     }
 
     /// One fallback face for a run: the first face in the fallback order that covers **every**
@@ -1742,7 +1760,9 @@ impl FontDb {
         // A complex-script character picks the families its script prefers (the lowest one: the
         // run's characters come sorted).
         let complex = chars.iter().copied().find(|c| crate::needs_layout_tables(*c));
-        fallback_order(&faces, exclude, rtl, complex).into_iter().find(|f| chars.iter().all(|c| f.covers(*c))).cloned()
+        let found = fallback_order(&faces, exclude, rtl, complex).into_iter().find(|f| chars.iter().all(|c| f.covers(*c))).cloned();
+        self.want_lazy_fallback(found.as_deref(), &|l| chars.iter().all(|c| l.covers(*c)), rtl, complex);
+        found
     }
 
     /// Load a system font covering `c` (preferred fallback families first, then any cataloged

@@ -383,6 +383,22 @@ fn substitute(db: &FontDb, family: &str) -> Option<&'static str> {
         .or_else(|| installed.first().copied())
 }
 
+/// A web build that leaves the font set out of the binary ([`crate::LazyFont`]) fetches the family
+/// the full set would resolve `family` to: the family itself, or the first of its substitutes
+/// that is installed or left out. Until it arrives (and the fonts' generation moves, which
+/// forgets what [`resolve`] remembered) the text is drawn with the first installed substitute.
+/// Nothing is asked for when `family` is installed, or resolves to an installed font.
+fn want_lazy(db: &FontDb, family: &str, base: &str) {
+    if !db.has_lazy() || db.has_family(family) || (base != family && db.has_family(base)) || db.want_lazy(family) || (base != family && db.want_lazy(base)) {
+        return;
+    }
+    for s in substitutes(base) {
+        if db.has_family(s) || db.want_lazy(s) {
+            return;
+        }
+    }
+}
+
 fn style_name(bold: bool, italic: bool) -> &'static str {
     match (bold, italic) {
         (false, false) => "Regular",
@@ -422,6 +438,7 @@ pub fn resolve(family: &str, bold: bool, italic: bool) -> Resolved {
     }
     // Printer-driver Symbol aliases use the same encoding as Symbol.
     let base = if family.trim().eq_ignore_ascii_case("Symbol (PCL6)") { "Symbol" } else { charset_base_family(family) };
+    want_lazy(db, family, base);
     let (fam, substituted) = if db.has_family(family) {
         (family.to_string(), false)
     } else if base != family && db.has_family(base) {
@@ -599,6 +616,35 @@ mod tests {
         );
         chain(&["굴림체", "GulimChe", "돋움체", "DotumChe", "바탕체", "BatangChe", "궁서체", "GungsuhChe"], &["NanumGothicCoding", "NanumGothic"]);
         chain(&["HY헤드라인M", "HYHeadLine-Medium", "HY견고딕", "HYGothic-Extra"], &["Black Han Sans", "NanumGothic"]);
+    }
+
+    /// A build that leaves the font set out of the binary fetches what a missing font resolves
+    /// to in the full set: the left-out family itself, or the first substitute that is left out
+    /// or installed. An installed font, or one that resolves to an installed font, fetches nothing.
+    #[test]
+    fn a_missing_font_asks_for_the_left_out_family_it_resolves_to() {
+        const fn left_out(family: &'static str, path: &'static str, order: usize) -> crate::LazyFont {
+            crate::LazyFont { family, style: "Regular", scripts: &["Latn"], path, order, names: &[], local: &[], weight: 400.0, italic: false, east_asian: false, coverage: &[] }
+        }
+        static LEFT_OUT: &[crate::LazyFont] = &[left_out("Carlito", "fonts/carlito.ttf", 0), left_out("Liberation Serif", "fonts/serif.ttf", 1), left_out("Liberation Mono", "fonts/mono.ttf", 2)];
+        let db = FontDb::with_fonts(vec![], Vec::new(), LEFT_OUT);
+        let taken = |db: &FontDb| db.take_wanted().iter().map(|f| f.family).collect::<Vec<_>>();
+        for installed in ["Source Sans 3", "Source Serif 4", "Inter"] {
+            want_lazy(&db, installed, installed);
+        }
+        assert!(taken(&db).is_empty(), "installed fonts fetch nothing");
+        want_lazy(&db, "Calibri", "Calibri");
+        want_lazy(&db, "Calibri", "Calibri");
+        assert_eq!(taken(&db), ["Carlito"], "the substitute, once");
+        want_lazy(&db, "Carlito", "Carlito");
+        assert!(taken(&db).is_empty(), "already on its way");
+        want_lazy(&db, "Times New Roman CE", charset_base_family("Times New Roman CE"));
+        assert_eq!(taken(&db), ["Liberation Serif"], "a charset name stands for its font");
+        want_lazy(&db, "liberation mono", "liberation mono");
+        assert_eq!(taken(&db), ["Liberation Mono"], "a left-out family named outright");
+        // Nothing arrived: the text is still drawn with what is installed, and nothing moved.
+        assert!(!db.has_family("Carlito"));
+        assert_eq!(db.generation(), 0);
     }
 
     /// Other builds keep the old chains: the Korean names are not special there.

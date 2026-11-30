@@ -1174,7 +1174,8 @@ impl WordApp {
         }
         self.font_generation = generation;
         self.session.relayout();
-        self.previews.fonts_changed(ctx, db.user_fonts().iter().flat_map(|f| f.families()));
+        // A family the build left out of the binary may just have been fetched: its entry too.
+        self.previews.fonts_changed(ctx, db.user_fonts().iter().flat_map(|f| f.families()).chain(db.lazy_family_names()));
         ctx.request_repaint();
     }
 
