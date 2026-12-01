@@ -13,8 +13,8 @@ cd "$root/apps/$app"
 stamp="$(mktemp)"
 trap 'rm -f "$stamp"' EXIT
 case "${1:-}" in
-  "") trunk build --release --features ppm-host ;;
-  --fast) trunk build --cargo-profile web-fast --features ppm-host ;;
+  "") trunk build --release --locked --features ppm-host ;;
+  --fast) trunk build --cargo-profile web-fast --locked --features ppm-host ;;
   *) echo "usage: $0 [--fast]" >&2; exit 2 ;;
 esac
 # ppm-host가 실제로 켜졌는지: 이번 빌드의 wasm에 ppm-host 전용 표식 문자열(launch::HOST_MARKER)이 없으면 실패한다(feature가 빠지면 잠금이 소리 없이 꺼진다).
@@ -46,6 +46,6 @@ done
 cd "$root"
 tmp_cmds="$(mktemp)"
 trap 'rm -f "$stamp" "$tmp_cmds"' EXIT
-cargo run -q -p wordcraft-ui-egui --example commands_json > "$tmp_cmds"
+cargo run -q --locked -p wordcraft-ui-egui --example commands_json > "$tmp_cmds"
 chmod 644 "$tmp_cmds"
 mv "$tmp_cmds" "$root/dist/web/commands.json"

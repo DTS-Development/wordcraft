@@ -8182,6 +8182,153 @@ mod tests {
         }
     }
 
+    /// What the host's policy turned off is left out of the ribbon and of command search, not
+    /// just refused: a command search hit for `format.bold`.
+    #[test]
+    fn commands_the_policy_turned_off_are_hidden() {
+        use egui_kittest::kittest::Queryable;
+        let shown = |locked: bool, on: bool| {
+            let mut a = app();
+            if locked {
+                a.session.lock_to_host();
+                a.session.set_host_policy(wordcraft_engine::host_policy::HostPolicy::new([
+                    ("para.style".to_string(), on),
+                    ("format.bold".to_string(), on),
+                ]));
+            }
+            a.dialog = Some(dialogs::Dialog::Commands { query: "bold".into(), swallow: false });
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_ui_state(
+                |ui, app: &mut WordApp| {
+                    let ctx = ui.ctx().clone();
+                    app.logic(&ctx);
+                    app.ui(ui);
+                },
+                a,
+            );
+            h.run_steps(6);
+            h.query_by_label_contains("Bold   —").is_some()
+        };
+        assert!(shown(false, false), "no lock: as before");
+        assert!(shown(true, true), "on by the policy");
+        assert!(!shown(true, false), "off by the policy: not offered");
+    }
+
+    /// The Home tab's groups, as the ribbon drew them, with `para.style` and `format.bold` on or off.
+    fn home_groups(policy: Option<bool>) -> Vec<String> {
+        let mut a = app();
+        if let Some(on) = policy {
+            a.session.lock_to_host();
+            a.session.set_host_policy(wordcraft_engine::host_policy::HostPolicy::new([
+                ("para.style".to_string(), on),
+                ("format.font".to_string(), on),
+                ("format.size".to_string(), on),
+            ]));
+        }
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1800.0, 900.0)).build_ui_state(
+            |ui, app: &mut WordApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            a,
+        );
+        h.run_steps(6);
+        ribbon_fit::drawn_titles(&h.ctx, "Home")
+    }
+
+    /// The Styles group is not on the ribbon while `para.style` is off; it is when on or without a lock.
+    #[test]
+    fn the_styles_group_follows_the_policy() {
+        assert!(home_groups(None).contains(&"Styles".to_string()), "no lock: as before");
+        assert!(home_groups(Some(true)).contains(&"Styles".to_string()), "on by the policy");
+        let off = home_groups(Some(false));
+        assert!(!off.contains(&"Styles".to_string()), "off by the policy: {off:?}");
+        assert!(off.contains(&"Font".to_string()), "the Font group keeps its other buttons: {off:?}");
+    }
+
+    /// A ribbon group whose controls are all hidden takes no room and draws no title; a group with
+    /// one control left keeps its title.
+    #[test]
+    fn a_group_with_every_control_hidden_is_not_drawn() {
+        let width = |policy: Option<bool>| {
+            let mut a = app();
+            if let Some(on) = policy {
+                a.session.lock_to_host();
+                a.session.set_host_policy(wordcraft_engine::host_policy::HostPolicy::new([("format.bold".to_string(), on)]));
+            }
+            let used = std::cell::Cell::new(-1.0_f32);
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 300.0)).build_ui_state(
+                |ui, app: &mut WordApp| {
+                    // The fonts a group draws its title in are installed one frame after they are asked for.
+                    theme::install_fonts(ui.ctx());
+                    if ui.ctx().cumulative_pass_nr() < 3 {
+                        return;
+                    }
+                    ui.horizontal(|ui| {
+                        let x = ui.cursor().min.x;
+                        widgets::group(ui, "Only bold", None, app, |ui, app| {
+                            widgets::small(ui, app, "bold", None, "Bold", "format.bold", json!({}), false);
+                        });
+                        // An empty block still costs the row's one item spacing, nothing more.
+                        used.set(ui.cursor().min.x - x - ui.spacing().item_spacing.x);
+                    });
+                },
+                a,
+            );
+            h.run_steps(4);
+            used.get()
+        };
+        assert!(width(None) > 20.0, "no lock: the group is drawn");
+        assert!(width(Some(true)) > 20.0, "on by the policy");
+        assert!(width(Some(false)) < 0.5, "every control hidden: no room, no title");
+    }
+
+    /// The zoom buttons and the slider follow `view.zoomIn`/`view.zoom`/`view.zoomOut`; reading
+    /// zoom is one command for all three.
+    #[test]
+    fn the_zoom_controls_follow_the_policy() {
+        let mut a = app();
+        assert_eq!(chrome::zoom_off(&a, false), (false, false, false), "no lock");
+        a.session.lock_to_host();
+        a.session.set_host_policy(wordcraft_engine::host_policy::HostPolicy::new([
+            ("view.zoomIn".to_string(), false),
+            ("view.zoom".to_string(), true),
+            ("view.zoomOut".to_string(), false),
+            ("view.readTextSize".to_string(), false),
+        ]));
+        assert_eq!(chrome::zoom_off(&a, false), (true, false, true));
+        assert_eq!(chrome::zoom_off(&a, true), (true, true, true));
+    }
+
+    /// The font and size boxes are drawn only while `format.font` / `format.size` are on: the Font
+    /// group is narrower without them.
+    #[test]
+    fn the_font_and_size_boxes_follow_the_policy() {
+        let width = |policy: Option<bool>| {
+            let mut a = app();
+            if let Some(on) = policy {
+                a.session.lock_to_host();
+                a.session.set_host_policy(wordcraft_engine::host_policy::HostPolicy::new([
+                    ("format.font".to_string(), on),
+                    ("format.size".to_string(), on),
+                ]));
+            }
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1800.0, 900.0)).build_ui_state(
+                |ui, app: &mut WordApp| {
+                    let ctx = ui.ctx().clone();
+                    app.logic(&ctx);
+                    app.ui(ui);
+                },
+                a,
+            );
+            h.run_steps(6);
+            ribbon_fit::width_of(&h.ctx, "Home", "Font").expect("the Font group is drawn")
+        };
+        let (plain, on, off) = (width(None), width(Some(true)), width(Some(false)));
+        assert!((plain - on).abs() < 1.0, "on by the policy: as before ({plain} vs {on})");
+        assert!(off < plain - 5.0, "boxes off: the group is narrower ({off} vs {plain})");
+    }
+
     /// With a Drawing Canvas selected, every image of the drop goes into it (#1592).
     #[test]
     fn several_dropped_images_all_join_a_selected_canvas() {

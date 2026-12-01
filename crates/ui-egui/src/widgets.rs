@@ -452,7 +452,6 @@ pub fn group_titled(ui: &mut Ui, id_title: &str, title: &str, launcher: Option<&
         ui.data_mut(|d| d.remove::<bool>(collapsed_open_id(ui, id_title, position)));
         let label_w = ui.ctx().fonts_mut(|f| f.layout_no_wrap(title.to_string(), regular(11.0), t.group_label).size().x);
         let inner = ui.vertical(|ui| {
-            ui.set_min_width(label_w + if launcher.is_some() { 22.0 } else { 10.0 });
             crate::ribbon_fit::set_compact(ui.ctx(), level == crate::ribbon_fit::COMPACT);
             let content = ui.allocate_ui_with_layout(vec2(ui.available_width(), CONTENT_H), egui::Layout::left_to_right(egui::Align::Min), |ui| {
                 ui.spacing_mut().item_spacing = vec2(1.0, 1.0);
@@ -463,9 +462,18 @@ pub fn group_titled(ui: &mut Ui, id_title: &str, title: &str, launcher: Option<&
             if content.response.rect.height() > CONTENT_H + 0.5 {
                 TALL_GROUPS.with(|g| g.borrow_mut().push(format!("{id_title}: {:.1}", content.response.rect.height())));
             }
-            #[cfg(not(test))]
-            let _ = content;
+            // The title's width counts only for a group that drew something.
+            let drew = content.response.rect.width() > 0.5;
+            if drew {
+                ui.set_min_width(label_w + if launcher.is_some() { 22.0 } else { 10.0 });
+            }
+            drew
         });
+        // Every control of the group is hidden (the host's policy turned them off): no title, no
+        // divider, no room.
+        if !inner.inner {
+            return;
+        }
         let r = inner.response.rect;
         title_row(
             ui,
