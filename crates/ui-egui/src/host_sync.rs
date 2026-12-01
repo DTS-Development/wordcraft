@@ -534,6 +534,27 @@ mod tests {
         assert_eq!(resyncs(&a) + resyncs(&b), 0);
     }
 
+    /// After a stale bundle is sent again, someone else's change based on an older revision still comes in (the
+    /// transform log is kept), with no resync.
+    #[test]
+    fn a_change_on_an_older_revision_after_a_stale_resend_is_taken_in() {
+        let mut a = joined();
+        a.run("text.insert", json!({"text": "mine"})).unwrap();
+        a.pump_sync();
+        let m1 = changed(&mut a).pop().unwrap();
+        let on = |base: u64| json!({ "baseRev": base, "seq": 9, "data": { "v": 1, "ops": [] } });
+        a.host_sync.inbox.push_back(entry(1, &on(0), false));
+        a.host_sync.inbox.push_back(stale(&m1));
+        a.pump_sync();
+        assert_eq!(changed(&mut a).pop().expect("sent again")["baseRev"], 1);
+        // Rev 2 was written by someone on rev 0: moving it needs rev 1 from the log.
+        a.host_sync.inbox.push_back(entry(2, &on(0), false));
+        a.pump_sync();
+        assert_eq!(resyncs(&a), 0, "{:?}", a.host_sync.outbox);
+        assert_eq!(a.session.sync.as_ref().unwrap().rev(), 2);
+        assert!(body_text(&a).contains("mine"));
+    }
+
     /// Refused as `stale` again from the same revision: the page resyncs (once). A refusal after the revision moved
     /// is sent again instead; a refusal for a bundle no longer in flight is ignored.
     #[test]
