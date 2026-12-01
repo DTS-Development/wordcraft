@@ -48,6 +48,9 @@ pub struct HostSync {
     lease_retried: bool,
     /// Grants in a row that began at or below the document's largest id (not used, asked for again).
     low_grants: u8,
+    /// The revision a `stale` refusal was last answered at (by sending the bundle again). Refused again at the same
+    /// one means re-sending cannot help: the page resyncs instead. Cleared when my bundle is ordered.
+    stale_at: Option<u64>,
 }
 
 /// Wait before asking again after a temporary refusal.
@@ -81,6 +84,7 @@ impl WordApp {
                 hs.lease_denied = None;
                 hs.lease_retry_at = None;
                 hs.lease_retried = false;
+                hs.stale_at = None;
                 let had = self.session.sync.is_some() || hs.reset_pending.is_some();
                 hs.on = m.get("sync").and_then(Value::as_bool) == Some(true) || had;
                 if !hs.on {
@@ -122,9 +126,12 @@ impl WordApp {
                 }
             }
             Some("wordcraft:collab-reject") if self.host_sync.on => {
-                // A refused change will never be confirmed: catch up with the server again (the host stops
-                // the page itself after too many resyncs).
                 let reason = m.get("reason").and_then(Value::as_str).unwrap_or("unknown");
+                if reason == "stale" {
+                    return self.on_stale(num("seq"));
+                }
+                // Any other refused change will never be confirmed: catch up with the server again (the host
+                // stops the page itself after too many resyncs).
                 self.resync(&format!("the server refused a change ({reason})"));
             }
             Some("wordcraft:collab-ids") => {
@@ -193,6 +200,28 @@ impl WordApp {
         }
     }
 
+    /// My bundle was refused as `stale` (based on a revision too far back for the server: its floor, or the cost of
+    /// moving it over the changes since). It goes out again at once as a new bundle on the revision the page has now;
+    /// refused so again from the same revision, the page resyncs. A refusal naming a bundle no longer in flight is ignored.
+    fn on_stale(&mut self, seq: Option<u64>) {
+        if self.host_sync.resyncing {
+            return;
+        }
+        let Some(sync) = self.session.sync.as_mut() else { return };
+        let Some(out) = sync.resend().map(|b| b.seq) else { return };
+        if seq.is_some_and(|s| s != out) {
+            return;
+        }
+        let at = sync.rev();
+        if self.host_sync.stale_at == Some(at) {
+            self.host_sync.stale_at = None;
+            return self.resync("the server refused a change as stale twice at the same revision");
+        }
+        self.host_sync.stale_at = Some(at);
+        sync.requeue();
+        self.status(tl!("A change was sent too late and is sent again.").to_string());
+    }
+
     /// The document is the one at saved revision `rev`: start syncing it, or carry the earlier
     /// sync state (unconfirmed edits) over onto it.
     fn start_or_reset_sync(&mut self, r: Reset) {
@@ -218,6 +247,7 @@ impl WordApp {
                 if let (Some(f), Some(sync)) = (floor, self.session.sync.as_mut()) {
                     sync.welcome_floor(f);
                 }
+                self.host_sync.stale_at = None;
                 self.host_sync.ready = true;
             }
             Err(e) => self.sync_failed(&e),
@@ -249,8 +279,12 @@ impl WordApp {
                 return self.resync("a change from the host could not be read");
             };
             let entry = Entry { rev, base: c.get("baseRev").and_then(Value::as_u64).unwrap_or(0), own: c.get("own").and_then(Value::as_bool) == Some(true), ops };
+            let own = entry.own;
             if let Err(e) = self.session.sync_receive(&entry) {
                 return self.resync(&e.to_string());
+            }
+            if own {
+                self.host_sync.stale_at = None;
             }
         }
     }
@@ -447,6 +481,89 @@ mod tests {
         assert!(text(&a).contains("mine") && text(&a).contains("more"), "edits re-laid after the reset: {}", text(&a));
         assert!(a.host_sync.outbox.iter().any(|m| m["type"] == "wordcraft:collab-changed"), "and sent again");
         assert!(a.host_sync.outbox.iter().all(|m| m["type"] != "wordcraft:collab-resync"));
+    }
+
+    fn changed(a: &mut WordApp) -> Vec<Value> {
+        a.host_sync.outbox.drain(..).filter(|m| m["type"] == "wordcraft:collab-changed").collect()
+    }
+    fn resyncs(a: &WordApp) -> usize {
+        a.host_sync.outbox.iter().filter(|m| m["type"] == "wordcraft:collab-resync").count()
+    }
+    fn stale(m: &Value) -> Value {
+        json!({ "type": "wordcraft:collab-reject", "seq": m["seq"], "region": "doc", "reason": "stale" })
+    }
+    fn entry(rev: u64, sent: &Value, own: bool) -> Value {
+        json!({ "type": "wordcraft:collab-apply", "changes": [{ "rev": rev, "baseRev": sent["baseRev"], "own": own, "seq": sent["seq"], "data": sent["data"] }], "floor": 0 })
+    }
+    fn body_text(x: &WordApp) -> String {
+        x.session.doc.body.iter().filter_map(|b| b.as_para().map(|p| p.text.clone())).collect()
+    }
+
+    /// A bundle refused as `stale` (the server's transform budget or floor) goes out again at once as a new bundle
+    /// on the revision the page has now, with no resync; the server orders it and both pages end the same.
+    #[test]
+    fn a_stale_bundle_is_sent_again_from_the_current_revision() {
+        let (mut a, mut b) = (joined(), joined());
+        a.host_sync.outbox.clear();
+        b.host_sync.outbox.clear();
+        a.run("text.insert", json!({"text": "mine "})).unwrap();
+        a.pump_sync();
+        let first = changed(&mut a).pop().expect("a's bundle");
+        assert_eq!(first["baseRev"], 0);
+        // b's change is ordered first (rev 1); a's bundle on rev 0 is refused as stale.
+        b.run("text.insert", json!({"text": "theirs"})).unwrap();
+        b.pump_sync();
+        let theirs = changed(&mut b).pop().expect("b's bundle");
+        a.host_sync.inbox.push_back(entry(1, &theirs, false));
+        b.host_sync.inbox.push_back(entry(1, &theirs, true));
+        a.host_sync.inbox.push_back(stale(&first));
+        a.pump_sync();
+        b.pump_sync();
+        assert_eq!(resyncs(&a), 0, "a stale refusal does not resync");
+        let again = changed(&mut a).pop().expect("sent again at once");
+        assert_eq!(again["baseRev"], 1, "from the revision the page has now");
+        assert!(again["seq"].as_u64() > first["seq"].as_u64(), "as a new bundle");
+        // The server orders it as rev 2: both pages hold both edits and a has nothing pending.
+        a.host_sync.inbox.push_back(entry(2, &again, true));
+        b.host_sync.inbox.push_back(entry(2, &again, false));
+        a.pump_sync();
+        b.pump_sync();
+        assert!(a.session.sync.as_ref().is_some_and(|s| !s.has_pending() && s.rev() == 2));
+        assert!(body_text(&b).contains("mine") && body_text(&b).contains("theirs"), "{}", body_text(&b));
+        assert_eq!(body_text(&a), body_text(&b));
+        assert_eq!(resyncs(&a) + resyncs(&b), 0);
+    }
+
+    /// Refused as `stale` again from the same revision: the page resyncs (once). A refusal after the revision moved
+    /// is sent again instead; a refusal for a bundle no longer in flight is ignored.
+    #[test]
+    fn a_second_stale_at_the_same_revision_asks_for_a_resync() {
+        let mut a = joined();
+        a.run("text.insert", json!({"text": "mine"})).unwrap();
+        a.pump_sync();
+        let m1 = changed(&mut a).pop().unwrap();
+        a.host_sync.inbox.push_back(stale(&m1));
+        a.pump_sync();
+        let m2 = changed(&mut a).pop().expect("sent again");
+        // A late refusal naming the old bundle does nothing.
+        a.host_sync.inbox.push_back(stale(&m1));
+        a.pump_sync();
+        assert_eq!(resyncs(&a), 0);
+        assert!(changed(&mut a).is_empty());
+        // Someone else's change moves the page to rev 1: the next stale is answered by sending again.
+        let empty = json!({ "baseRev": 0, "seq": 9, "data": { "v": 1, "ops": [] } });
+        a.host_sync.inbox.push_back(entry(1, &empty, false));
+        a.host_sync.inbox.push_back(stale(&m2));
+        a.pump_sync();
+        assert_eq!(resyncs(&a), 0, "the revision moved: sent again");
+        let m3 = changed(&mut a).pop().expect("sent again");
+        assert_eq!(m3["baseRev"], 1);
+        // Refused again at rev 1: resync, and nothing goes out until the reset.
+        a.host_sync.inbox.push_back(stale(&m3));
+        a.pump_sync();
+        assert_eq!(resyncs(&a), 1);
+        assert!(changed(&mut a).is_empty());
+        assert!(body_text(&a).contains("mine"), "the edit stays for the reset");
     }
 
     fn drain_ids(a: &mut WordApp) {

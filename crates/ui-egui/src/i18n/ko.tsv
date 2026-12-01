@@ -2695,6 +2695,7 @@ preview	Title	제목
 	{n} command(s) could not run: {why}.	명령 {n}개를 실행하지 못했습니다: {why}.
 	{lost} edit(s) made while offline could not be kept.	연결이 끊긴 사이 한 편집 {lost}개를 살리지 못했습니다.
 	Simultaneous editing is catching up with the server.	공동 편집이 서버와 다시 맞추는 중입니다.
+	A change was sent too late and is sent again.	변경이 늦게 도착해 다시 보냅니다.
 	Too many commands are waiting for ids from the server.	서버의 번호를 기다리는 명령이 너무 많습니다.
 	Waiting for the server to give out more ids; the command runs as soon as they arrive.	서버가 번호를 더 내줄 때까지 기다리는 중입니다. 도착하면 바로 실행합니다.
 	Simultaneous editing stopped: {why}. Reopen the document.	공동 편집이 멈췄습니다: {why}. 문서를 다시 여세요.

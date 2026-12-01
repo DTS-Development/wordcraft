@@ -176,6 +176,19 @@ impl WordSync {
     pub fn resend(&self) -> Option<Batch<WordOp>> {
         self.client.resend()
     }
+    /// 나가 있는 묶음이 거절됐다(`stale`): 그 편집을 쌓인 편집 앞에 되돌려 지금 rev에서 새 묶음으로 다시 낸다.
+    /// 편집은 받은 확정 항목마다 이미 지금 rev 위로 옮겨져 있어 상태·문서는 그대로다. 나가 있던 게 없으면 `false`.
+    /// 한계: craft-collab-ot에 되돌리기 API가 없어 `reset`으로 하므로 변환 재료(로그)를 잊는다. 그 뒤 지금 rev보다
+    /// 앞선 base로 온 남의 항목은 `MissingContext`가 되어 resync로 간다(deck `sim_fail`과 같다).
+    pub fn requeue(&mut self) -> bool {
+        if self.client.resend().is_none() {
+            return false;
+        }
+        let rev = self.client.rev();
+        let pending = self.client.reset(rev);
+        self.client.local_edit(pending);
+        true
+    }
     pub fn local_state(&self) -> &WordDoc {
         &self.local
     }
