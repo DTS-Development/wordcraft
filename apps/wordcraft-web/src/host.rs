@@ -33,7 +33,9 @@
 //! - `wordcraft:request-bytes` (from the parent): `{ id, purpose }`, purpose `"save"`, `"check"` or
 //!   `"preview"`. The document as it is now, in the format Save writes.
 //! - `wordcraft:bytes` (to the parent): `{ id, purpose, name, bytes, collab? }` (a transferred `ArrayBuffer`; for a save of a document opened with `sync`, `collab: { rev, meta }` names the confirmed revision the bytes were made from and its meta).
-//!   For `"save"` the document counts as saved, as with File › Save (no `wordcraft:save` goes out);
+//!   For `"save"` the document counts as saved, as with File › Save (no `wordcraft:save` goes out),
+//!   also while syncing (the file then holds the confirmed revision); a `"save"` with `snapshot: true`
+//!   (the server's snapshot, not the user's save) leaves the unsaved-changes state alone;
 //!   `"check"` and `"preview"` change nothing in the app.
 //! - `wordcraft:collab-cursor` (to the parent), only for a document opened with `cursors: true`: `{ region: "doc", pos: { anchor, head } }` (the caret and selection as the engine's `Pos`, `{story, path, off}`; a caret has anchor == head) when they change, `{ region: null }` when a new document replaces the open one. Not sent while an IME composition runs. `wordcraft:collab-cursors` (from the parent): `{ cursors: [{ conn, user, name, color, role, region, pos? }] }`, the other people's places, drawn as a shaded selection and a caret with a name tag; only entries in the body are drawn (a place in a header, footer, note or text box is skipped).
 //! - `wordcraft:open` also takes `sync` (simultaneous editing, see `host_sync` in the UI crate): `wordcraft:collab-sync-state`, `wordcraft:collab-apply`, `wordcraft:collab-ids` (`{ from, count }`; `count` may be smaller than asked for, and `count: 0` with `error` and `code` means the server refused: `exhausted`, `user-cap`, `view-role`, `min-from`, `unsupported`, `unknown` are permanent (the commands waiting for ids are refused with the reason, no more asked for), `rate` and `store` are asked again once) and `wordcraft:collab-reject` (the server refused a change: the editor asks for a resync) come from the parent; `wordcraft:collab-changed` (`{ seq, region: "doc", kind: "ops", data: { v: 1, ops }, baseRev }`) and `wordcraft:collab-id-lease` (`{ n, minFrom }`, `minFrom` the largest id the document already has: a grant starting at or below it is not used and is asked for again, twice at most) and `wordcraft:collab-resync` (`{ reason }`, the pages fell out of step: nothing is applied or sent until the host's new `collab-sync-state` with `reset: true`) go to it. A `collab-sync-state` carries `meta.ids` only when the host has the id table of that saved revision; without it the editor aligns ids from its own document and the later changes.
@@ -87,6 +89,10 @@ const MAX_ID_BYTES: usize = 200;
 /// The longest purpose text echoed back to the parent.
 const MAX_PURPOSE_CHARS: usize = 200;
 
+/// The `request-bytes` field (`true`) the bridge sets when the server, not the user, asks for a
+/// snapshot: the bytes go out, the unsaved-changes state stays.
+const SNAPSHOT_FLAG: &str = "snapshot";
+
 /// Most goto requests waiting for the next frame; more are dropped.
 const MAX_PENDING_GOTOS: usize = 16;
 
@@ -122,6 +128,8 @@ struct BytesRequest {
     id: String,
     purpose_text: String,
     purpose: Option<Purpose>,
+    /// The server's snapshot request (`SNAPSHOT_FLAG`), not the user's save.
+    snapshot: bool,
 }
 
 /// A table the parent asked for: its request id and the rows, or why they couldn't be read.
@@ -289,9 +297,10 @@ impl Bridge {
 
     /// Before each pass: answer the parent's byte requests. A `save` runs File › Save, so the
     /// document counts as saved as it does for the user's own Save; the file goes to the parent in
-    /// `wordcraft:bytes` instead of `wordcraft:save`. `check` and `preview` only read the document.
+    /// `wordcraft:bytes` instead of `wordcraft:save`. A `save` with `SNAPSHOT_FLAG` (the server's
+    /// snapshot) only reads the document, like `check` and `preview`.
     pub fn deliver_bytes(&self, app: &mut WordApp) {
-        for BytesRequest { id, purpose_text, purpose } in std::mem::take(&mut *self.byte_requests.borrow_mut()) {
+        for BytesRequest { id, purpose_text, purpose, snapshot } in std::mem::take(&mut *self.byte_requests.borrow_mut()) {
             let Some(purpose) = purpose else {
                 self.bytes_failed(&id, &purpose_text, "bad-request");
                 continue;
@@ -308,7 +317,7 @@ impl Bridge {
             }
             // Syncing: the file holds what the server confirmed (not my unconfirmed edits), and the ids
             // of its tables go to the host first, as the meta stored with this file.
-            let synced = if is_save { app.sync_snapshot() } else { None };
+            let synced = if is_save { app.sync_save(snapshot) } else { None };
             let mut collab: Option<serde_json::Value> = None;
             let file = if let Some(made) = synced {
                 made.map(|(name, bytes, meta, rev)| {
@@ -318,7 +327,7 @@ impl Bridge {
                     }
                     (name, bytes)
                 })
-            } else if is_save {
+            } else if is_save && !snapshot {
                 self.capturing.set(true);
                 let saved = app.run("file.save", serde_json::json!({}));
                 self.capturing.set(false);
@@ -331,7 +340,7 @@ impl Bridge {
             if let Err(e) = sent {
                 // The save marked the document saved before the file went out: the parent never
                 // got it, so the document has unsaved changes again.
-                if is_save {
+                if is_save && !snapshot {
                     app.mark_unsaved();
                 }
                 self.bytes_failed(&id, &purpose_text, &e);
@@ -587,7 +596,8 @@ impl Bridge {
                     let purpose_text: String = string(&data, "purpose").unwrap_or_default().chars().take(MAX_PURPOSE_CHARS).collect();
                     if byte_requests.borrow().len() < MAX_PENDING_BYTES {
                         let purpose = Purpose::parse(&purpose_text);
-                        byte_requests.borrow_mut().push(BytesRequest { id, purpose_text, purpose });
+                        let snapshot = js_sys::Reflect::get(&data, &JsValue::from_str(SNAPSHOT_FLAG)).ok().and_then(|v| v.as_bool()) == Some(true);
+                        byte_requests.borrow_mut().push(BytesRequest { id, purpose_text, purpose, snapshot });
                     }
                 }
                 Some("wordcraft:add-fonts") => {

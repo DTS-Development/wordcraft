@@ -342,6 +342,17 @@ impl WordApp {
         self.status(crate::i18n::fmt(tl!("Simultaneous editing stopped: {why}. Reopen the document."), &[("why", why)]));
     }
 
+    /// A save the host asked for while syncing: the confirmed snapshot (see `sync_snapshot`). The
+    /// server's own request for a snapshot (`snapshot`) leaves the unsaved-changes state alone; the
+    /// user's save counts the document as saved, as File › Save does. `None` when not syncing.
+    pub fn sync_save(&mut self, snapshot: bool) -> Option<Result<(String, Vec<u8>, Value, u64), String>> {
+        let made = self.sync_snapshot()?;
+        if made.is_ok() && !snapshot {
+            self.session.dirty = false;
+        }
+        Some(made)
+    }
+
     /// The document as the server has confirmed it, saved, with the `meta` the host stores beside it
     /// (`collab-meta`). Unconfirmed edits stay out of the file. `None` when the page isn't syncing.
     pub fn sync_snapshot(&self) -> Option<Result<(String, Vec<u8>, Value, u64), String>> {
@@ -832,5 +843,20 @@ mod tests {
         let t: String = d.body.iter().filter_map(|b| b.as_para().map(|p| p.text.clone())).collect();
         assert!(t.contains("mine") && !t.contains("more"), "only confirmed text is saved: {t}");
         assert!(text(&a).contains("more"), "my unconfirmed edit stays in the editor");
+    }
+
+    /// The server asking for a snapshot isn't the user saving: the unsaved-changes state stays. The
+    /// user's save while syncing counts the document as saved.
+    #[test]
+    fn only_the_users_save_counts_the_document_as_saved() {
+        let mut a = joined();
+        a.run("text.insert", json!({"text": "mine"})).unwrap();
+        a.pump_sync();
+        assert!(a.session.dirty, "an edit leaves unsaved changes");
+        let (_, _, _, rev) = a.sync_save(true).expect("syncing").expect("a snapshot");
+        assert_eq!(rev, 0);
+        assert!(a.session.dirty, "a snapshot for the server leaves the unsaved changes");
+        a.sync_save(false).expect("syncing").expect("a save");
+        assert!(!a.session.dirty, "the user's save counts the document as saved");
     }
 }
