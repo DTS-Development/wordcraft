@@ -379,7 +379,7 @@ impl WordApp {
                 "type": "wordcraft:collab-changed",
                 "seq": b.seq,
                 "region": "doc",
-                "payloadKind": "ops",
+                "kind": "ops",
                 "data": { "v": 1, "ops": b.ops },
                 "baseRev": b.base,
             }));
@@ -415,6 +415,10 @@ mod tests {
         let sent = a.host_sync.outbox.pop().expect("a change goes out");
         assert_eq!(sent["type"], "wordcraft:collab-changed");
         assert_eq!(sent["region"], "doc");
+        // The keys the bridge reads (craft-bridge messages.ts, `collab-changed`): the payload kind is `kind`.
+        let keys: Vec<&str> = sent.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, ["baseRev", "data", "kind", "region", "seq", "type"]);
+        assert_eq!(sent["kind"], "ops");
         server_rev += 1;
         let change = |own: bool| json!({ "rev": server_rev, "baseRev": sent["baseRev"], "own": own, "seq": sent["seq"], "data": sent["data"] });
         a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-apply", "changes": [change(true)], "floor": 0 }));
