@@ -62,6 +62,30 @@ const HELD_MAX: usize = 16;
 /// Asks again this many times when a grant starts at or below the document's largest id.
 const LOW_GRANT_RETRIES: u8 = 2;
 
+/// Which save the host asks for with `request-bytes` `save`, from its `snapshot` and `local` flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostSave {
+    /// No flag: the user's save. It counts as saved (while syncing, the file holds the confirmed revision).
+    User,
+    /// `snapshot: true`: the server's copy of the room. Nothing is marked saved.
+    Snapshot,
+    /// `local: true`: the document as shown, unconfirmed edits included (to keep them when
+    /// simultaneous editing stopped). Nothing is marked saved.
+    Local,
+}
+
+impl HostSave {
+    /// Both flags at once is refused with `invalid-argument`.
+    pub fn from_flags(snapshot: bool, local: bool) -> Result<Self, &'static str> {
+        match (snapshot, local) {
+            (true, true) => Err("invalid-argument"),
+            (true, false) => Ok(Self::Snapshot),
+            (false, true) => Ok(Self::Local),
+            (false, false) => Ok(Self::User),
+        }
+    }
+}
+
 impl WordApp {
     /// Handle the host's sync messages, then queue what goes out. Cheap when sync is not in use.
     pub fn pump_sync(&mut self) {
@@ -858,5 +882,27 @@ mod tests {
         assert!(a.session.dirty, "a snapshot for the server leaves the unsaved changes");
         a.sync_save(false).expect("syncing").expect("a save");
         assert!(!a.session.dirty, "the user's save counts the document as saved");
+    }
+
+    /// `local`: the document as shown, my unconfirmed edit in, and nothing marked saved. Asking
+    /// for both a snapshot and the local document is refused.
+    #[test]
+    fn a_local_save_holds_my_unconfirmed_edit_and_marks_nothing_saved() {
+        assert_eq!(HostSave::from_flags(false, false), Ok(HostSave::User));
+        assert_eq!(HostSave::from_flags(true, false), Ok(HostSave::Snapshot));
+        assert_eq!(HostSave::from_flags(false, true), Ok(HostSave::Local));
+        assert_eq!(HostSave::from_flags(true, true), Err("invalid-argument"));
+        let mut a = joined();
+        a.run("text.insert", json!({"text": "mine"})).unwrap();
+        a.pump_sync();
+        let opened = |name: &str, bytes: &[u8]| {
+            let d = wordcraft_engine::io::open_bytes(name, bytes).expect("opens");
+            d.body.iter().filter_map(|b| b.as_para().map(|p| p.text.clone())).collect::<String>()
+        };
+        let (name, bytes) = a.snapshot_bytes().expect("the local document");
+        assert!(opened(&name, &bytes).contains("mine"), "my unconfirmed edit is in");
+        assert!(a.session.dirty, "nothing is marked saved");
+        let (name, bytes, _, _) = a.sync_snapshot().unwrap().unwrap();
+        assert!(!opened(&name, &bytes).contains("mine"), "the server's copy leaves it out");
     }
 }
