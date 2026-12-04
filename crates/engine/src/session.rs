@@ -410,6 +410,9 @@ pub struct Session {
     pub sync_old: Option<wordcraft_collab::WordSync>,
     /// Other places (people's carets) the UI wants moved with the remote edits ([`Session::sync_receive`]).
     pub sync_track: Vec<Pos>,
+    /// An edit no longer fitted the sync state (it was undone): why. The UI takes it and asks the host for a resync,
+    /// whose reload brings document and state back in step.
+    pub sync_diverged: Option<String>,
     /// Nesting of `run` (macros and repeat run commands inside commands): only the outermost one reports edits.
     run_depth: u32,
     /// Undo/Redo already sent its change in sync mode: the command's own diff is skipped.
@@ -679,6 +682,7 @@ impl Session {
             sync_track: Vec::new(),
             run_depth: 0,
             sync_handled: false,
+            sync_diverged: None,
             redo: Vec::new(),
             typing_open: false,
             join_next: false,
@@ -1294,6 +1298,7 @@ impl Session {
             sync: _,
             sync_old: _,
             sync_track: _,
+            sync_diverged: _,
             run_depth: _,
             sync_handled: _,
             history,
@@ -1570,6 +1575,9 @@ impl Session {
                         }
                     }
                     if let (Some(e), Some((before, sel, hist, redo, typing, evicted, column))) = (sync_err, &before_doc) {
+                        if let wordcraft_collab::SyncError::Diverged(why) = &e {
+                            self.sync_diverged = Some(why.clone());
+                        }
                         self.doc = before.clone();
                         self.sel = sel.clone();
                         self.history = hist.clone();

@@ -89,6 +89,9 @@ impl HostSave {
 impl WordApp {
     /// Handle the host's sync messages, then queue what goes out. Cheap when sync is not in use.
     pub fn pump_sync(&mut self) {
+        if let Some(why) = self.session.sync_diverged.take() {
+            self.resync(&format!("a local edit no longer fits the sync state: {why}"));
+        }
         while self.host_document_ready() {
             let Some(m) = self.host_sync.inbox.pop_front() else { break };
             self.handle_sync(&m);
@@ -365,12 +368,16 @@ impl WordApp {
         self.host_sync.outbox.push(json!({ "type": "wordcraft:collab-id-lease", "n": LEASE, "minFrom": min_from }));
     }
 
-    /// The document can no longer be kept in step: stop sending, tell the user.
+    /// The sync state could not be made for this document: drop it and ask the host to reload (a resync).
     fn sync_failed(&mut self, why: &str) {
         log::error!("simultaneous editing stopped: {why}");
         self.session.sync = None;
+        self.session.sync_old = None;
         self.host_sync.ready = false;
-        self.status(crate::i18n::fmt(tl!("Simultaneous editing stopped: {why}. Reopen the document."), &[("why", why)]));
+        // The host hears it as a resync: it reloads the server's copy (whose reset starts afresh) and stops the page
+        // itself when that keeps failing.
+        self.host_sync.resyncing = false;
+        self.resync(why);
     }
 
     /// A save the host asked for while syncing: the confirmed snapshot (see `sync_snapshot`). The
@@ -956,5 +963,40 @@ mod tests {
         a.run("text.insert", json!({"text": " more"})).unwrap();
         a.pump_sync();
         assert!(a.host_sync.ready, "still ready after the open marker");
+    }
+
+    /// An edit that no longer fits the sync state (W3) asks the host for a resync instead of failing every edit from
+    /// then on; the reload's reset starts syncing again.
+    #[test]
+    fn an_edit_out_of_step_with_the_state_asks_for_a_resync() {
+        let mut a = joined();
+        a.host_sync.outbox.clear();
+        // A table only the engine's document has: the next edit cannot be turned into ops.
+        let mut s = wordcraft_engine::Session::new(wordcraft_doc::Document::new());
+        s.run("insert.table", &json!({"rows": 1, "cols": 1})).unwrap();
+        let table = s.doc.body.iter().find(|b| !matches!(&***b, wordcraft_doc::Block::Para(_))).unwrap().clone();
+        a.session.doc.body.push(table);
+        assert!(a.run("text.insert", json!({"text": "x"})).is_err());
+        a.pump_sync();
+        assert_eq!(resyncs(&a), 1, "{:?}", a.host_sync.outbox);
+        a.host_sync.outbox.clear();
+        a.session.set_document(wordcraft_doc::Document::new());
+        a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-sync-state", "rev": 4, "reset": true, "floor": 4 }));
+        a.host_sync.inbox.push_back(json!({ "type": "open", "sync": true }));
+        a.pump_sync();
+        a.run("text.insert", json!({"text": "again"})).unwrap();
+        a.pump_sync();
+        assert!(!changed(&mut a).is_empty(), "syncing again after the reload");
+    }
+
+    /// Syncing that cannot go on tells the host (a resync), which reloads the document rather than keep sending
+    /// changes the page drops.
+    #[test]
+    fn stopped_syncing_tells_the_host() {
+        let mut a = joined();
+        a.host_sync.outbox.clear();
+        a.sync_failed("test");
+        assert!(a.session.sync.is_none());
+        assert_eq!(resyncs(&a), 1);
     }
 }

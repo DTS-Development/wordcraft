@@ -2698,7 +2698,6 @@ preview	Title	제목
 	A change was sent too late and is sent again.	변경이 늦게 도착해 다시 보냅니다.
 	Too many commands are waiting for ids from the server.	서버의 번호를 기다리는 명령이 너무 많습니다.
 	Waiting for the server to give out more ids; the command runs as soon as they arrive.	서버가 번호를 더 내줄 때까지 기다리는 중입니다. 도착하면 바로 실행합니다.
-	Simultaneous editing stopped: {why}. Reopen the document.	공동 편집이 멈췄습니다: {why}. 문서를 다시 여세요.
 	the document has no more ids to give out	문서에서 더 내줄 번호가 없습니다
 	you have used up your share of ids in this document	이 문서에서 내게 배정된 번호를 모두 썼습니다
 	this page is view-only	이 페이지는 보기 전용입니다
