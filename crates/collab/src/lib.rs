@@ -12,7 +12,7 @@ pub mod tables;
 pub use ops::{apply_ops, diff_docs, id_table, max_id, state_of, state_with_ids, sync_document};
 pub use state::{Counter, IdGen, KeyedSeq, WordDoc, WordOp};
 pub use story::StoryError;
-pub use sync::{rebase_stack, IdPool, SyncError, WordSync};
+pub use sync::{rebase_stack, rebase_step, IdPool, SyncError, WordSync};
 
 /// 서버가 확정한 변경 한 건(호스트가 편집기에 넘기는 모양).
 pub type Entry = craft_collab_ot::client::Entry<WordOp>;

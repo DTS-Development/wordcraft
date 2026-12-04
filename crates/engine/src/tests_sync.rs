@@ -335,6 +335,52 @@ fn undo_puts_the_caret_back_where_it_was_after_others_typed_in_front() {
     assert_eq!(a.sel.focus, wordcraft_doc::Pos { off: 7, ..at }, "after the two letters B typed in front");
 }
 
+/// A's edit, then B's typed into the empty last paragraph arrives (before A's own comes back), then A undoes.
+fn undo_after_others_typed_elsewhere(edit: &dyn Fn(&mut Session)) -> (Session, Session) {
+    let init = start();
+    let mut plain = Session::new(init.clone());
+    edit(&mut plain);
+    plain.run("edit.undo", &json!({})).unwrap();
+    let mut a = site(&init, 1);
+    let mut b = site(&init, 2);
+    edit(&mut a);
+    b.run("caret.docEnd", &json!({})).unwrap();
+    b.run("text.insert", &json!({"text": "ZZ"})).unwrap();
+    let bb = b.sync.as_mut().unwrap().next_send().unwrap();
+    let ba = a.sync.as_mut().unwrap().next_send().unwrap();
+    a.sync_receive(&Entry { rev: 1, base: bb.base, own: false, ops: bb.ops }).unwrap();
+    a.sync_receive(&Entry { rev: 2, base: ba.base, own: true, ops: ba.ops }).unwrap();
+    a.run("edit.undo", &json!({})).unwrap();
+    (plain, a)
+}
+
+/// Undoing a deleted selection selects it again as without sync, though B typed in another paragraph (W5).
+#[test]
+fn undo_of_a_deleted_selection_selects_it_again_after_others_typed_elsewhere() {
+    let (plain, a) = undo_after_others_typed_elsewhere(&|s| {
+        s.run("caret.docStart", &json!({})).unwrap();
+        let p = s.sel.focus.clone();
+        s.sel.anchor = wordcraft_doc::Pos { off: 2, ..p.clone() };
+        s.sel.focus = wordcraft_doc::Pos { off: 5, ..p };
+        s.run("text.backspace", &json!({})).unwrap();
+    });
+    assert_eq!(a.doc.plain_text(wordcraft_doc::StoryRef::Body).lines().next(), Some("first paragraph"));
+    assert_eq!((&a.sel.anchor, &a.sel.focus), (&plain.sel.anchor, &plain.sel.focus));
+}
+
+/// Undoing a Backspace that joined two paragraphs puts the caret back at the start of the second (W5).
+#[test]
+fn undo_of_a_joined_paragraph_puts_the_caret_back_after_others_typed_elsewhere() {
+    let (plain, a) = undo_after_others_typed_elsewhere(&|s| {
+        s.run("caret.docStart", &json!({})).unwrap();
+        s.run("caret.paraDown", &json!({})).unwrap();
+        assert_eq!((s.sel.focus.path.0.as_slice(), s.sel.focus.off), (&[1u32][..], 0));
+        s.run("text.backspace", &json!({})).unwrap();
+    });
+    assert_eq!(a.doc.plain_text(wordcraft_doc::StoryRef::Body).lines().take(2).collect::<Vec<_>>(), ["first paragraph", "second paragraph"]);
+    assert_eq!((&a.sel.anchor, &a.sel.focus), (&plain.sel.anchor, &plain.sel.focus));
+}
+
 /// Undo and Redo bring back the formatting waiting at the caret as they do without sync (S1).
 #[test]
 fn undo_brings_back_the_waiting_formatting_as_without_sync() {

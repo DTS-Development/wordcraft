@@ -361,10 +361,17 @@ impl WordSync {
 pub fn rebase_stack<'a>(stack: impl DoubleEndedIterator<Item = &'a mut Vec<WordOp>>, remote: &[WordOp]) {
     let mut r = remote.to_vec();
     for inv in stack.rev() {
-        let (inv2, r2) = transform_seq(inv, &r, false);
-        *inv = inv2;
-        r = r2;
+        r = rebase_step(inv, &r);
     }
+}
+
+/// One step of [`rebase_stack`] (from the top of the stack down): `inv` moves over `r`, the remote
+/// ops as they apply to the document this step's inverse starts from. Returns them as they apply
+/// to the document it ends at, the one the step began on (for the next step down).
+pub fn rebase_step(inv: &mut Vec<WordOp>, r: &[WordOp]) -> Vec<WordOp> {
+    let (inv2, r2) = transform_seq(inv, r, false);
+    *inv = inv2;
+    r2
 }
 
 fn is_story(key: &str) -> bool {

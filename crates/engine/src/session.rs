@@ -324,8 +324,9 @@ struct Undo {
     /// Simultaneous editing: the ops that take this step back (own edits only), kept current against
     /// what others did since. Empty outside sync mode.
     inv: Vec<wordcraft_collab::WordOp>,
-    /// Simultaneous editing: `sel` as places in the shared text, taken when the first edit of others arrives and moved
-    /// with theirs, so Undo puts the caret back among the others' edits. `None` until then (`sel` is still exact).
+    /// Simultaneous editing: `sel` as places in the shared text, taken in `doc` (where `sel` is exact) when the first
+    /// edit of others arrives and moved with theirs as they apply to that document, so Undo puts the caret back among
+    /// the others' edits. `None` until then (`sel` is still exact).
     marks: Option<[Option<wordcraft_collab::cursor::Anchor>; 2]>,
 }
 
@@ -1140,14 +1141,9 @@ impl Session {
         let doc_before = self.doc.clone();
         match sync.apply_local(&u.inv, &mut self.doc) {
             Ok(inv) => {
-                // The step's places moved with the others' edits: they move over this one too and become the selection.
+                // The step's places moved with the others' edits and are in the document now brought back: the selection.
                 if let Some(marks) = &u.marks {
-                    let mut at = marks.clone().map(|m| {
-                        m.and_then(|mut a| {
-                            wordcraft_collab::cursor::shift(&mut a, &u.inv);
-                            wordcraft_collab::cursor::resolve(&self.doc, sync.local_state(), &a)
-                        })
-                    });
+                    let mut at = marks.clone().map(|m| m.and_then(|a| wordcraft_collab::cursor::resolve(&self.doc, sync.local_state(), &a)));
                     if let [Some(anchor), Some(focus)] = &mut at {
                         self.sel = Selection { anchor: std::mem::take(anchor), focus: std::mem::take(focus) };
                     }
@@ -1203,10 +1199,12 @@ impl Session {
     /// document without an undo step or the dirty flag; my undo and redo lists are carried over them.
     pub fn sync_receive(&mut self, e: &wordcraft_collab::Entry) -> Result<bool, wordcraft_collab::SyncError> {
         let Some(sync) = self.sync.as_mut() else { return Ok(false) };
-        // Undo steps not placed in the shared text yet are, before the edits move them.
+        // Undo steps not placed in the shared text yet are, before the edits move them. Nothing of others' came since
+        // such a step was made, so its document is still the one Undo brings back: its selection is placed there
+        // (table ids from the current state; a step whose table is gone gets no marks and keeps `sel`).
         for u in self.history.iter_mut().chain(self.redo.iter_mut()).filter(|u| u.marks.is_none()) {
             let u = Arc::make_mut(u);
-            let mark = |p: &Pos| wordcraft_collab::cursor::anchor(&self.doc, sync.local_state(), p);
+            let mark = |p: &Pos| wordcraft_collab::cursor::anchor(&u.doc, sync.local_state(), p);
             u.marks = Some([mark(&u.sel.anchor), mark(&u.sel.focus)]);
         }
         // The caret, the selection and the tracked places move with the edits (a composition in progress follows the caret).
@@ -1220,11 +1218,16 @@ impl Session {
         if remote.is_empty() {
             return Ok(false);
         }
-        wordcraft_collab::rebase_stack(self.history.iter_mut().map(|u| &mut Arc::make_mut(u).inv), &remote);
-        wordcraft_collab::rebase_stack(self.redo.iter_mut().map(|u| &mut Arc::make_mut(u).inv), &remote);
-        for u in self.history.iter_mut().chain(self.redo.iter_mut()) {
-            for a in Arc::make_mut(u).marks.iter_mut().flatten().flatten() {
-                wordcraft_collab::cursor::shift(a, &remote);
+        // Each step's inverse moves over the others' edits, and its marks over those edits as they apply to the
+        // document the step began on (past the inverses above it).
+        for stack in [&mut self.history, &mut self.redo] {
+            let mut r = remote.clone();
+            for u in stack.iter_mut().rev() {
+                let u = Arc::make_mut(u);
+                r = wordcraft_collab::rebase_step(&mut u.inv, &r);
+                for a in u.marks.iter_mut().flatten().flatten() {
+                    wordcraft_collab::cursor::shift(a, &r);
+                }
             }
         }
         self.rev = self.rev.wrapping_add(1);
