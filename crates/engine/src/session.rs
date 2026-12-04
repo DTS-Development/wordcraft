@@ -315,6 +315,9 @@ struct Undo {
     /// Simultaneous editing: the ops that take this step back (own edits only), kept current against
     /// what others did since. Empty outside sync mode.
     inv: Vec<wordcraft_collab::WordOp>,
+    /// Simultaneous editing: `sel` as places in the shared text, taken when the first edit of others arrives and moved
+    /// with theirs, so Undo puts the caret back among the others' edits. `None` until then (`sel` is still exact).
+    marks: Option<[Option<wordcraft_collab::cursor::Anchor>; 2]>,
 }
 
 /// What [`Session::restore`] needs to take commands back exactly: the document, the selection,
@@ -979,6 +982,7 @@ impl Session {
             pending: self.pending.clone(),
             column: self.column.clone(),
             inv: Vec::new(),
+            marks: None,
         }));
         if self.history.len() > MAX_UNDO {
             self.history.remove(0);
@@ -989,7 +993,7 @@ impl Session {
     /// Record `doc`/`sel` as their own undo step after the fact and close the typing group, so
     /// Undo right after an automatic change (AutoFormat, AutoCorrect) reverts only that change.
     pub fn push_undo(&mut self, label: &str, doc: Document, sel: Selection) {
-        self.history.push(Arc::new(Undo { label: label.to_string(), doc, sel, pending: self.pending.clone(), column: None, inv: Vec::new() }));
+        self.history.push(Arc::new(Undo { label: label.to_string(), doc, sel, pending: self.pending.clone(), column: None, inv: Vec::new(), marks: None }));
         if self.history.len() > MAX_UNDO {
             self.history.remove(0);
             self.undo_evicted += 1;
@@ -1088,6 +1092,7 @@ impl Session {
             pending: std::mem::replace(&mut self.pending, u.pending),
             column: std::mem::replace(&mut self.column, u.column),
             inv: Vec::new(),
+            marks: None,
         };
         self.redo.push(Arc::new(cur));
         self.touch();
@@ -1111,6 +1116,7 @@ impl Session {
             pending: std::mem::replace(&mut self.pending, u.pending),
             column: std::mem::replace(&mut self.column, u.column),
             inv: Vec::new(),
+            marks: None,
         };
         self.history.push(Arc::new(cur));
         self.touch();
@@ -1125,7 +1131,27 @@ impl Session {
         let doc_before = self.doc.clone();
         match sync.apply_local(&u.inv, &mut self.doc) {
             Ok(inv) => {
-                let cur = Undo { label: u.label, doc: doc_before, sel, pending: self.pending.take(), column: self.column.take(), inv };
+                // The step's places moved with the others' edits: they move over this one too and become the selection.
+                if let Some(marks) = &u.marks {
+                    let mut at = marks.clone().map(|m| {
+                        m.and_then(|mut a| {
+                            wordcraft_collab::cursor::shift(&mut a, &u.inv);
+                            wordcraft_collab::cursor::resolve(&self.doc, sync.local_state(), &a)
+                        })
+                    });
+                    if let [Some(anchor), Some(focus)] = &mut at {
+                        self.sel = Selection { anchor: std::mem::take(anchor), focus: std::mem::take(focus) };
+                    }
+                }
+                let cur = Undo {
+                    label: u.label,
+                    doc: doc_before,
+                    sel,
+                    pending: std::mem::replace(&mut self.pending, u.pending),
+                    column: std::mem::replace(&mut self.column, u.column),
+                    inv,
+                    marks: None,
+                };
                 if redo { self.history.push(Arc::new(cur)) } else { self.redo.push(Arc::new(cur)) }
                 self.sync_handled = true;
                 self.touch();
@@ -1164,6 +1190,12 @@ impl Session {
     /// document without an undo step or the dirty flag; my undo and redo lists are carried over them.
     pub fn sync_receive(&mut self, e: &wordcraft_collab::Entry) -> Result<bool, wordcraft_collab::SyncError> {
         let Some(sync) = self.sync.as_mut() else { return Ok(false) };
+        // Undo steps not placed in the shared text yet are, before the edits move them.
+        for u in self.history.iter_mut().chain(self.redo.iter_mut()).filter(|u| u.marks.is_none()) {
+            let u = Arc::make_mut(u);
+            let mark = |p: &Pos| wordcraft_collab::cursor::anchor(&self.doc, sync.local_state(), p);
+            u.marks = Some([mark(&u.sel.anchor), mark(&u.sel.focus)]);
+        }
         // The caret, the selection and the tracked places move with the edits (a composition in progress follows the caret).
         let mut tracked = std::mem::take(&mut self.sync_track);
         let mut places: Vec<&mut Pos> = vec![&mut self.sel.anchor, &mut self.sel.focus];
@@ -1177,6 +1209,11 @@ impl Session {
         }
         wordcraft_collab::rebase_stack(self.history.iter_mut().map(|u| &mut Arc::make_mut(u).inv), &remote);
         wordcraft_collab::rebase_stack(self.redo.iter_mut().map(|u| &mut Arc::make_mut(u).inv), &remote);
+        for u in self.history.iter_mut().chain(self.redo.iter_mut()) {
+            for a in Arc::make_mut(u).marks.iter_mut().flatten().flatten() {
+                wordcraft_collab::cursor::shift(a, &remote);
+            }
+        }
         self.rev = self.rev.wrapping_add(1);
         self.clamp_selection();
         self.relayout();

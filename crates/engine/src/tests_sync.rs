@@ -307,3 +307,46 @@ fn edits_wait_until_simultaneous_editing_is_connected() {
     s.sync_waiting = false;
     assert!(s.run("text.insert", &json!({"text": "x"})).is_ok());
 }
+
+/// Undo puts the caret back where it was before the step even after someone else typed in front of it
+/// (S1): the step's place moves with the others' edits.
+#[test]
+fn undo_puts_the_caret_back_where_it_was_after_others_typed_in_front() {
+    let init = start();
+    let mut a = site(&init, 1);
+    let mut b = site(&init, 2);
+    a.run("caret.docStart", &json!({})).unwrap();
+    for _ in 0..5 {
+        a.run("caret.right", &json!({})).unwrap();
+    }
+    a.run("caret.right", &json!({})).unwrap();
+    a.run("caret.left", &json!({})).unwrap();
+    let at = a.sel.focus.clone();
+    assert_eq!(at.off, 5);
+    a.run("text.insert", &json!({"text": "hello"})).unwrap();
+    b.run("caret.docStart", &json!({})).unwrap();
+    b.run("text.insert", &json!({"text": "XX"})).unwrap();
+    let bb = b.sync.as_mut().unwrap().next_send().unwrap();
+    let ba = a.sync.as_mut().unwrap().next_send().unwrap();
+    a.sync_receive(&Entry { rev: 1, base: bb.base, own: false, ops: bb.ops }).unwrap();
+    a.sync_receive(&Entry { rev: 2, base: ba.base, own: true, ops: ba.ops }).unwrap();
+    a.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(a.doc.plain_text(wordcraft_doc::StoryRef::Body).lines().next(), Some("XXfirst paragraph"));
+    assert_eq!(a.sel.focus, wordcraft_doc::Pos { off: 7, ..at }, "after the two letters B typed in front");
+}
+
+/// Undo and Redo bring back the formatting waiting at the caret as they do without sync (S1).
+#[test]
+fn undo_brings_back_the_waiting_formatting_as_without_sync() {
+    let go = |mut s: Session| {
+        s.run("caret.docEnd", &json!({})).unwrap();
+        let mut seen = vec![];
+        for (id, p) in [("text.insert", json!({"text": "ab"})), ("format.bold", json!({})), ("text.insert", json!({"text": "c"})), ("edit.undo", json!({})), ("edit.undo", json!({})), ("edit.redo", json!({}))] {
+            s.run(id, &p).unwrap();
+            seen.push(format!("{:?}", s.pending.as_ref().map(|c| c.bold)));
+        }
+        seen
+    };
+    let init = start();
+    assert_eq!(go(site(&init, 1)), go(Session::new(init)));
+}
