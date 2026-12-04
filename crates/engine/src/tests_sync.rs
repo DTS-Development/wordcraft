@@ -292,3 +292,18 @@ fn undo_after_an_automatic_change_reaches_the_others() {
     pass(&mut a, &mut b);
     assert_eq!(brief(&b.doc), brief(&init));
 }
+
+/// Between opening a synced document and its first sync state nothing may change it (W4): an edit made then
+/// would join the confirmed revision unseen by the others. Moving the caret and opening another file still work.
+#[test]
+fn edits_wait_until_simultaneous_editing_is_connected() {
+    let mut s = Session::new(start());
+    s.sync_waiting = true;
+    for id in ["text.insert", "edit.undo", "edit.redo", "edit.undoTo"] {
+        let r = s.run(id, &json!({"text": "x", "count": 1}));
+        assert!(matches!(&r, Err(crate::CmdError::Disabled(m)) if m == crate::session::SYNC_WAITING_TEXT), "{id}: {r:?}");
+    }
+    assert!(s.run("caret.docEnd", &json!({})).is_ok());
+    s.sync_waiting = false;
+    assert!(s.run("text.insert", &json!({"text": "x"})).is_ok());
+}

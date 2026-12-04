@@ -96,6 +96,8 @@ impl WordApp {
             let Some(m) = self.host_sync.inbox.pop_front() else { break };
             self.handle_sync(&m);
         }
+        // Opened for simultaneous editing and not connected yet: edits wait for the sync state.
+        self.session.sync_waiting = self.host_sync.on && self.session.sync.is_none();
         self.flush_sync();
     }
 
@@ -998,5 +1000,28 @@ mod tests {
         a.sync_failed("test");
         assert!(a.session.sync.is_none());
         assert_eq!(resyncs(&a), 1);
+    }
+
+    /// Opened for simultaneous editing but not connected yet (no sync state): edits wait, and say so (W4). A resync
+    /// does not stop typing; the sync state that arrives lets editing start.
+    #[test]
+    fn edits_wait_for_the_first_sync_state() {
+        let mut x = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), crate::Services::default());
+        x.host_opened = true;
+        x.host_sync.inbox.push_back(json!({ "type": "open", "sync": true }));
+        x.pump_sync();
+        assert!(x.run("text.insert", json!({"text": "early"})).is_err());
+        assert!(!body_text(&x).contains("early"));
+        assert!(!status_text(&x).is_empty());
+        x.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-sync-state", "rev": 0, "reset": false, "floor": 0 }));
+        x.pump_sync();
+        x.run("text.insert", json!({"text": "late"})).unwrap();
+        assert!(body_text(&x).contains("late"));
+        // A document opened without sync is never held.
+        let mut y = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), crate::Services::default());
+        y.host_opened = true;
+        y.host_sync.inbox.push_back(json!({ "type": "open", "sync": false }));
+        y.pump_sync();
+        y.run("text.insert", json!({"text": "plain"})).unwrap();
     }
 }

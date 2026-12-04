@@ -2703,3 +2703,4 @@ preview	Title	제목
 	this page is view-only	이 페이지는 보기 전용입니다
 	the document's ids are too far ahead for the server to give out more	문서의 번호가 서버가 내줄 수 있는 범위보다 너무 앞서 있습니다
 	the server gave ids that the document already uses	서버가 준 번호를 문서가 이미 쓰고 있습니다
+	Simultaneous editing is connecting; you can edit once it is connected.	공동 편집에 연결하는 중입니다. 연결되면 편집할 수 있습니다.

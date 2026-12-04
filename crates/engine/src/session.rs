@@ -299,6 +299,9 @@ pub struct FindState {
     pub highlights: Option<(u64, Vec<(Pos, Pos)>)>,
 }
 
+/// Why an edit is refused while simultaneous editing is still connecting ([`Session::sync_waiting`]).
+pub const SYNC_WAITING_TEXT: &str = "Simultaneous editing is connecting; you can edit once it is connected.";
+
 #[derive(Clone)]
 struct Undo {
     label: String,
@@ -413,6 +416,8 @@ pub struct Session {
     /// An edit no longer fitted the sync state (it was undone): why. The UI takes it and asks the host for a resync,
     /// whose reload brings document and state back in step.
     pub sync_diverged: Option<String>,
+    /// Opened for simultaneous editing, not connected yet: edits (and Undo/Redo) wait ([`SYNC_WAITING_TEXT`]).
+    pub sync_waiting: bool,
     /// Nesting of `run` (macros and repeat run commands inside commands): only the outermost one reports edits.
     run_depth: u32,
     /// Undo/Redo already sent its change in sync mode: the command's own diff is skipped.
@@ -683,6 +688,7 @@ impl Session {
             run_depth: 0,
             sync_handled: false,
             sync_diverged: None,
+            sync_waiting: false,
             redo: Vec::new(),
             typing_open: false,
             join_next: false,
@@ -1299,6 +1305,7 @@ impl Session {
             sync_old: _,
             sync_track: _,
             sync_diverged: _,
+            sync_waiting: _,
             run_depth: _,
             sync_handled: _,
             history,
@@ -1432,6 +1439,10 @@ impl Session {
         self.host_gate(id, params)?;
         // View-only (`readOnly`): nothing edits or saves, whatever the policy switched on.
         self.read_only_check(id, spec.mutates).map_err(CmdError::Disabled)?;
+        // Simultaneous editing not connected yet: an edit now would join the first confirmed revision unseen.
+        if self.sync_waiting && (spec.mutates || matches!(id, "edit.undo" | "edit.undoTo" | "edit.redo")) {
+            return Err(CmdError::Disabled(SYNC_WAITING_TEXT.to_string()));
+        }
         if let Some(why) = (spec.enabled)(self) {
             return Err(CmdError::Disabled(format!("{id}: {why}")));
         }
