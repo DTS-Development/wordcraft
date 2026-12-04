@@ -3,8 +3,8 @@
 //!
 //! From the host (kept in order, handled once the host's document is open): `collab-sync-state`
 //! `{ rev, reset, floor }`, `collab-apply` `{ changes: [{ rev, baseRev, own?, data: { v, ops } }], floor? }`,
-//! `collab-ids` `{ from, count }`, and an `open` marker the bridge adds for each `wordcraft:open`
-//! (`{ type: "open", sync }`). To the host: `collab-changed`, `collab-id-lease`.
+//! `collab-ids` `{ from, count }`, `collab-reject` `{ seq, reason }`, and an `open` marker the bridge adds for each
+//! `wordcraft:open` (`{ type: "open", sync }`). To the host: `collab-changed`, `collab-id-lease`, `collab-resync`.
 
 use crate::WordApp;
 use serde_json::{Value, json};

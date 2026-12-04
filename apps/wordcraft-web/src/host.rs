@@ -30,8 +30,9 @@
 //! - `wordcraft:goto-failed` (to the parent): `{ id, reason }`, reason `not-found`,
 //!   `unsupported` (a location of another kind or story) or `error` (a malformed request).
 //!
-//! - `wordcraft:request-bytes` (from the parent): `{ id, purpose }`, purpose `"save"`, `"check"` or
-//!   `"preview"`. The document as it is now, in the format Save writes.
+//! - `wordcraft:request-bytes` (from the parent): `{ id, purpose, snapshot?, local? }`, purpose `"save"`, `"check"` or
+//!   `"preview"`. The document as it is now, in the format Save writes. `snapshot` and `local` apply to `"save"` (see
+//!   `wordcraft:bytes`); the arguments are checked before whether the document is ready (`not-ready`).
 //! - `wordcraft:bytes` (to the parent): `{ id, purpose, name, bytes, collab? }` (a transferred `ArrayBuffer`; for a save of a document opened with `sync`, `collab: { rev, meta }` names the confirmed revision the bytes were made from and its meta).
 //!   For `"save"` the document counts as saved, as with File › Save (no `wordcraft:save` goes out),
 //!   also while syncing (the file then holds the confirmed revision); a `"save"` with `snapshot: true`
@@ -40,7 +41,7 @@
 //!   `invalid-argument`;
 //!   `"check"` and `"preview"` change nothing in the app.
 //! - `wordcraft:collab-cursor` (to the parent), only for a document opened with `cursors: true`: `{ region: "doc", pos: { anchor, head } }` (the caret and selection as the engine's `Pos`, `{story, path, off}`; a caret has anchor == head) when they change, `{ region: null }` when a new document replaces the open one. Not sent while an IME composition runs. `wordcraft:collab-cursors` (from the parent): `{ cursors: [{ conn, user, name, color, role, region, pos? }] }`, the other people's places, drawn as a shaded selection and a caret with a name tag; only entries in the body are drawn (a place in a header, footer, note or text box is skipped).
-//! - `wordcraft:open` also takes `sync` (simultaneous editing, see `host_sync` in the UI crate): `wordcraft:collab-sync-state`, `wordcraft:collab-apply`, `wordcraft:collab-ids` (`{ from, count }`; `count` may be smaller than asked for, and `count: 0` with `error` and `code` means the server refused: `exhausted`, `user-cap`, `view-role`, `min-from`, `unsupported`, `unknown` are permanent (the commands waiting for ids are refused with the reason, no more asked for), `rate` and `store` are asked again once) and `wordcraft:collab-reject` (the server refused a change: the editor asks for a resync) come from the parent; `wordcraft:collab-changed` (`{ seq, region: "doc", kind: "ops", data: { v: 1, ops }, baseRev }`) and `wordcraft:collab-id-lease` (`{ n, minFrom }`, `minFrom` the largest id the document already has: a grant starting at or below it is not used and is asked for again, twice at most) and `wordcraft:collab-resync` (`{ reason }`, the pages fell out of step: nothing is applied or sent until the host's new `collab-sync-state` with `reset: true`) go to it. A `collab-sync-state` carries `meta.ids` only when the host has the id table of that saved revision; without it the editor aligns ids from its own document and the later changes.
+//! - `wordcraft:open` also takes `sync` (simultaneous editing, see `host_sync` in the UI crate): `wordcraft:collab-sync-state`, `wordcraft:collab-apply`, `wordcraft:collab-ids` (`{ from, count }`; `count` may be smaller than asked for, and `count: 0` with `error` and `code` means the server refused: `exhausted`, `user-cap`, `view-role`, `min-from`, `unsupported`, `unknown` are permanent (the commands waiting for ids are refused with the reason, no more asked for), `rate` and `store` are asked again once) and `wordcraft:collab-reject` (the server refused a change `{ seq, reason }`: `stale` is sent again at once from the current revision, `invalid` and `limit` after 5 s in bundles half the size (a single op refused again asks for a resync), any other reason asks for a resync; a refusal naming a bundle no longer in flight is ignored) come from the parent; until the first `collab-sync-state` of a document opened with `sync` edits are refused (the status line says it is connecting); `wordcraft:collab-changed` (`{ seq, region: "doc", kind: "ops", data: { v: 1, ops }, baseRev }`, at most 1,000 ops and about 960 KiB of ops per bundle) and `wordcraft:collab-id-lease` (`{ n, minFrom }`, `minFrom` the largest id the document already has: a grant starting at or below it is not used and is asked for again, twice at most) and `wordcraft:collab-resync` (`{ reason }`, the pages fell out of step or a local edit no longer fits the sync state: nothing is applied or sent until the host's new `collab-sync-state` with `reset: true`) go to it. A `collab-sync-state` carries `meta.ids` only when the host has the id table of that saved revision; without it the editor aligns ids from its own document and the later changes.
 //! - `wordcraft:open` also takes `live` (send `edited`, default false) and `keepView` (the document replaces the open one in place: its scroll, caret and zoom are put back on the new one as far as it has the places, default false).
 //! - `wordcraft:open` also takes `readOnly` (no edits, no dirty or save events, default false), `chrome` (false hides the ribbon, status bar and rulers, default true) and `zoomControls` (a floating zoom control while chrome is hidden, default false). They apply to that document only; a failed open restores the previous values. A save or table export of a read-only document fails with reason `read-only`.
 //! - `wordcraft:bytes-failed` (to the parent): `{ id, purpose, reason }`; `reason` is `not-ready`
@@ -315,10 +316,7 @@ impl Bridge {
                 self.bytes_failed(&id, &purpose_text, "bad-request");
                 continue;
             };
-            if !app.host_document_ready() {
-                self.bytes_failed(&id, &purpose_text, "not-ready");
-                continue;
-            }
+            // The arguments are checked first (as deckcraft does): asking again later would not fix them.
             let kind = match HostSave::from_flags(snapshot, local) {
                 Ok(kind) => kind,
                 Err(reason) => {
@@ -326,6 +324,10 @@ impl Bridge {
                     continue;
                 }
             };
+            if !app.host_document_ready() {
+                self.bytes_failed(&id, &purpose_text, "not-ready");
+                continue;
+            }
             // `local` reads the document as shown, as `check` does.
             let is_save = purpose == Purpose::Save && kind != HostSave::Local;
             let users_save = is_save && kind == HostSave::User;
