@@ -225,3 +225,70 @@ fn undo_list_shows_only_my_steps_even_after_remote_structure_changes() {
     assert!(a.undo_steps(1) >= 1);
     assert!(a.doc.body.iter().all(|b| !matches!(&**b, wordcraft_doc::Block::Table(_))), "표가 사라진다");
 }
+
+/// Keys the way a person types them (`\n` is Enter), one command per character.
+fn type_keys(s: &mut Session, keys: &str) {
+    for c in keys.chars() {
+        let (id, p) = if c == '\n' { ("text.newParagraph", json!({})) } else { ("text.insert", json!({"text": c.to_string()})) };
+        s.run(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+}
+
+/// What the document looks like after typing `keys` and undoing `n` times, without and with sync.
+fn undone(keys: &str, as_one: bool, n: usize) -> (Vec<String>, Vec<String>) {
+    let go = |mut s: Session| {
+        s.run("caret.docEnd", &json!({})).unwrap();
+        if as_one {
+            s.run("text.insert", &json!({"text": keys})).unwrap();
+        } else {
+            type_keys(&mut s, keys);
+        }
+        for _ in 0..n {
+            s.run("edit.undo", &json!({})).unwrap();
+        }
+        brief(&s.doc)
+    };
+    let init = start();
+    let plain = go(Session::new(init.clone()));
+    (plain, go(site(&init, 1)))
+}
+
+/// Undo after an AutoCorrect or AutoFormat during simultaneous editing takes back the same steps as
+/// without it: first the automatic change, then the typing (review W1).
+#[test]
+fn undo_after_an_automatic_change_matches_undo_without_sync() {
+    for (keys, as_one) in [("teh ", false), ("teh ", true), ("---\n", false)] {
+        for n in 1..=2 {
+            let (plain, synced) = undone(keys, as_one, n);
+            assert_eq!(synced, plain, "{keys:?} as_one={as_one} undo x{n}");
+        }
+    }
+}
+
+/// And the others see the same document after each undo.
+#[test]
+fn undo_after_an_automatic_change_reaches_the_others() {
+    let init = start();
+    let mut a = site(&init, 1);
+    let mut b = site(&init, 2);
+    a.run("caret.docEnd", &json!({})).unwrap();
+    type_keys(&mut a, "teh ");
+    let mut rev = 0;
+    let mut pass = |a: &mut Session, b: &mut Session| {
+        while let Some(x) = a.sync.as_mut().unwrap().next_send() {
+            rev += 1;
+            let e = Entry { rev, base: x.base, own: false, ops: x.ops };
+            a.sync_receive(&Entry { own: true, ..e.clone() }).unwrap();
+            b.sync_receive(&e).unwrap();
+        }
+        assert_eq!(a.doc.body, b.doc.body);
+    };
+    pass(&mut a, &mut b);
+    assert!(brief(&a.doc).iter().any(|p| p.contains("the ") || p.contains("The ")), "{:?}", brief(&a.doc));
+    a.run("edit.undo", &json!({})).unwrap();
+    pass(&mut a, &mut b);
+    assert!(brief(&b.doc).iter().any(|p| p.contains("teh ")), "{:?}", brief(&b.doc));
+    a.run("edit.undo", &json!({})).unwrap();
+    pass(&mut a, &mut b);
+    assert_eq!(brief(&b.doc), brief(&init));
+}

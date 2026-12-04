@@ -1496,6 +1496,9 @@ impl Session {
         {
             self.pending_move = None;
         }
+        // Undo steps the command itself adds from here on (AutoCorrect, AutoFormat) each get their
+        // own inverse in sync mode.
+        let steps_after_cp = self.undo_steps_so_far();
         let sel_before = self.sel.clone();
         let run = spec.run;
         let mutates = spec.mutates;
@@ -1536,20 +1539,33 @@ impl Session {
                     let steps_before = before_doc.as_ref().map(|b| (b.2.len() as u64) + b.5);
                     let mut sync_err = None;
                     if self.run_depth == 1 && !handled && let (Some(sync), Some((before, ..))) = (self.sync.as_mut(), &before_doc) {
-                        match sync.local_edit(before, &mut self.doc) {
-                            Ok(inv) if !inv.is_empty() => {
-                                // A new undo step owns the inverse; a joined one (typing) takes it in front.
-                                let new_step = Some(self.history.len() as u64 + self.undo_evicted) != steps_before;
-                                if let Some(last) = self.history.last_mut() {
-                                    let last = Arc::make_mut(last);
+                        // Steps pushed after the checkpoint: their snapshots are the documents in between.
+                        let now = self.history.len() as u64 + self.undo_evicted;
+                        let pushed = (now.saturating_sub(steps_after_cp) as usize).min(self.history.len().saturating_sub(1));
+                        let first = self.history.len() - pushed;
+                        let mut mids: Vec<Document> = self.history[first..].iter().map(|u| u.doc.clone()).collect();
+                        match sync.local_edit_steps(before, &mut mids, &mut self.doc) {
+                            Ok(invs) => {
+                                // Revision numbers the in-between documents received stay with their steps.
+                                for (u, d) in self.history[first..].iter_mut().zip(mids) {
+                                    Arc::make_mut(u).doc = d;
+                                }
+                                let mut invs = invs.into_iter();
+                                let inv = invs.next().unwrap_or_default();
+                                // The command's own step owns the first part; a joined one (typing) takes it in front.
+                                let new_step = Some(steps_after_cp) != steps_before;
+                                if !inv.is_empty() && let Some(own) = first.checked_sub(1).and_then(|i| self.history.get_mut(i)) {
+                                    let own = Arc::make_mut(own);
                                     if new_step {
-                                        last.inv = inv;
+                                        own.inv = inv;
                                     } else {
-                                        last.inv.splice(0..0, inv);
+                                        own.inv.splice(0..0, inv);
                                     }
                                 }
+                                for (u, inv) in self.history[first..].iter_mut().zip(invs) {
+                                    Arc::make_mut(u).inv = inv;
+                                }
                             }
-                            Ok(_) => {}
                             Err(e) => sync_err = Some(e),
                         }
                     }
