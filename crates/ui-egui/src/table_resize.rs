@@ -134,7 +134,7 @@ pub fn pointer(app: &mut WordApp, ui: &Ui, resp: &egui::Response, rects: &[Rect]
                 let sc = page_scale(rects, layout, scale, d.page).unwrap_or(1.0);
                 let params = json!({"page": d.page, "x": d.from.0, "y": d.from.1, "reach": REACH_PX / sc});
                 if let Err(e) = app.run_keep_view("table.fitColumn", params) {
-                    app.status(e);
+                    app.status(crate::i18n::engine_error(&e));
                 }
             }
             return true;
@@ -146,7 +146,7 @@ pub fn pointer(app: &mut WordApp, ui: &Ui, resp: &egui::Response, rects: &[Rect]
             "shift": share == Share::LeftOnly, "ctrl": share == Share::Proportional, "reach": REACH_PX / sc,
         });
         if let Err(e) = app.run_keep_view("table.resizeDrag", params) {
-            app.status(e);
+            app.status(crate::i18n::engine_error(&e));
         }
         return true;
     }

@@ -172,7 +172,7 @@ pub fn body(app: &mut WordApp, ui: &mut Ui, f: &mut ControlForm) -> bool {
             if okb.clicked() {
                 match app.run("developer.properties", f.params()) {
                     Ok(_) => done = true,
-                    Err(e) => app.status(e),
+                    Err(e) => app.status(crate::i18n::engine_error(&e)),
                 }
             }
         });

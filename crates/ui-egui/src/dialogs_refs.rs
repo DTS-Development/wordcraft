@@ -340,7 +340,7 @@ fn caption_ui(app: &mut WordApp, ui: &mut Ui, f: &mut CaptionForm) -> Next {
     }
     let (ok, cancel) = buttons(ui, tl!("OK"));
     if ok && let Err(e) = app.run("references.caption", f.params()) {
-        app.status(e);
+        app.status(crate::i18n::engine_error(&e));
     }
     if ok || cancel { Next::Close } else { Next::Stay }
 }
@@ -437,7 +437,7 @@ fn cross_ref_ui(app: &mut WordApp, ui: &mut Ui, f: &mut CrossRefForm) -> Next {
     let (ok, cancel) = buttons(ui, tl!("Insert"));
     if ok && let Some(params) = f.params() {
         if let Err(e) = app.run("insert.crossReference", params) {
-            app.status(e);
+            app.status(crate::i18n::engine_error(&e));
         }
         return Next::Close;
     }
@@ -592,7 +592,7 @@ fn index_ui(app: &mut WordApp, ui: &mut Ui, f: &mut IndexForm) -> Next {
     }
     let (ok, cancel) = buttons(ui, tl!("OK"));
     if ok && let Err(e) = app.run("references.index", f.params()) {
-        app.status(e);
+        app.status(crate::i18n::engine_error(&e));
     }
     if ok || cancel { Next::Close } else { Next::Stay }
 }
@@ -834,7 +834,7 @@ fn toc_ui(app: &mut WordApp, ui: &mut Ui, f: &mut TocForm) -> Next {
     }
     let (ok, cancel) = buttons(ui, tl!("OK"));
     if ok && let Err(e) = app.run("references.toc", f.params()) {
-        app.status(e);
+        app.status(crate::i18n::engine_error(&e));
     }
     if ok || cancel { Next::Close } else { Next::Stay }
 }
@@ -1074,7 +1074,7 @@ fn source_ui(app: &mut WordApp, ui: &mut Ui, f: &mut SourceForm) -> Next {
         let src = serde_json::to_value(&f.source).unwrap_or(Value::Null);
         let r = if f.cite { app.run("references.citation", json!({"source": src})) } else { app.run("references.sources", json!({"add": src})) };
         if let Err(e) = r {
-            app.status(e);
+            app.status(crate::i18n::engine_error(&e));
         }
     }
     if (ok || cancel) && f.back {
@@ -1135,7 +1135,7 @@ fn sources_ui(app: &mut WordApp, ui: &mut Ui, selected: &mut Option<usize>) -> N
             && let Some(s) = &src
         {
             if let Err(e) = app.run("references.sources", json!({"remove": s.tag})) {
-                app.status(e);
+                app.status(crate::i18n::engine_error(&e));
             }
             *selected = None;
         }
@@ -1143,7 +1143,7 @@ fn sources_ui(app: &mut WordApp, ui: &mut Ui, selected: &mut Option<usize>) -> N
             && let Some(s) = &src
         {
             if let Err(e) = app.run("references.citation", json!({"tag": s.tag})) {
-                app.status(e);
+                app.status(crate::i18n::engine_error(&e));
             }
             next = Next::Close;
         }

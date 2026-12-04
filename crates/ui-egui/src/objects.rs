@@ -379,7 +379,7 @@ fn link_click(app: &mut WordApp, layout: &DocLayout, pages: &[Rect], scale: f32,
     let end = Pos { off: from.off + OBJ.len_utf8(), ..from.clone() };
     let _ = app.run("select.range", json!({"anchor": from, "focus": end}));
     if let Err(e) = app.run("shape.link", json!({"target": target.pos()})) {
-        app.status(e);
+        app.status(crate::i18n::engine_error(&e));
     }
 }
 

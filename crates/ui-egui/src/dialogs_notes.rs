@@ -110,7 +110,7 @@ pub fn note_options(app: &mut WordApp, ui: &mut Ui, f: &mut NoteForm) -> bool {
     if let Some(to) = convert
         && let Err(e) = app.run("references.convertNotes", json!({ "to": to }))
     {
-        app.status(e);
+        app.status(crate::i18n::engine_error(&e));
     }
     heading(ui, "Format");
     let k = usize::from(f.endnote);
@@ -164,13 +164,13 @@ pub fn note_options(app: &mut WordApp, ui: &mut Ui, f: &mut NoteForm) -> bool {
     });
     if insert || apply {
         if let Err(e) = app.run("references.noteOptions", f.params()) {
-            app.status(e);
+            app.status(crate::i18n::engine_error(&e));
             return false;
         }
         if insert {
             let id = if f.endnote { "references.endnote" } else { "references.footnote" };
             if let Err(e) = app.run(id, json!({ "mark": f.mark.trim() })) {
-                app.status(e);
+                app.status(crate::i18n::engine_error(&e));
             }
         }
     }

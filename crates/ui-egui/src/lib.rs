@@ -1430,7 +1430,7 @@ impl WordApp {
                 // Only when nothing changed since and no later save of it is still unconfirmed.
                 async_saves::SaveOutcome::Saved if !self.session.dirty && self.session.rev() == wait.rev && !self.save_unconfirmed() => {
                     if let Err(e) = self.execute_user(&wait.then, wait.params) {
-                        self.status(e);
+                        self.status(crate::i18n::engine_error(&e));
                     }
                 }
                 // Edited while the picker was open (those edits may not be written yet): ask again.

@@ -136,7 +136,7 @@ fn run(app: &mut WordApp, id: &str, params: Value) -> bool {
     match app.run(id, params) {
         Ok(_) => true,
         Err(e) => {
-            app.status(e);
+            app.status(crate::i18n::engine_error(&e));
             false
         }
     }

@@ -145,7 +145,7 @@ fn change(app: &mut WordApp, params: serde_json::Value) -> bool {
     match app.run("tools.customizeKeyboard", params) {
         Ok(_) => true,
         Err(e) => {
-            app.status(e);
+            app.status(crate::i18n::engine_error(&e));
             false
         }
     }

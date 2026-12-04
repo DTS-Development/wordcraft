@@ -289,7 +289,7 @@ pub fn define_list(app: &mut WordApp, ui: &mut Ui, f: &mut ListForm) -> bool {
     });
     let (ok, cancel) = buttons(ui, tl!("OK"));
     if ok && let Err(e) = app.run("list.define", f.params()) {
-        app.status(e);
+        app.status(crate::i18n::engine_error(&e));
     }
     ok || cancel
 }
@@ -565,7 +565,7 @@ pub fn track_options(app: &mut WordApp, ui: &mut Ui, f: &mut TrackForm) -> bool 
     ui.checkbox(&mut f.track_formatting, tl!("Track formatting"));
     let (ok, cancel) = buttons(ui, tl!("OK"));
     if ok && let Err(e) = app.run("review.trackingOptions", f.params()) {
-        app.status(e);
+        app.status(crate::i18n::engine_error(&e));
     }
     ok || cancel
 }

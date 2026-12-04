@@ -113,7 +113,7 @@ pub fn pointer(app: &mut WordApp, ui: &Ui, resp: &egui::Response, rects: &[Rect]
         TableTool::Erase => json!({"page": st.page, "x": st.to.0, "y": st.to.1}),
     };
     if let Err(e) = app.run(tool.id(), params) {
-        app.status(e);
+        app.status(crate::i18n::engine_error(&e));
     }
     true
 }

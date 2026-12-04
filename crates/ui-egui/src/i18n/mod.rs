@@ -445,6 +445,8 @@ pub fn prefixed(prefix: &str, rest: &str) -> String {
 /// An engine error for the status line in the current language. A refused command reads
 /// `not available: {why}` (`CmdError::Disabled`); when the catalog has `why`, its translation
 /// alone is shown, as the prefix has none. Anything else is translated whole where it can be.
+/// The prefix matches the engine's `#[error("not available: {0}")]` on `CmdError::Disabled`;
+/// `host_sync` test `the_connecting_refusal_is_shown_translated` fails if the two drift apart.
 pub fn engine_error(e: &str) -> String {
     match e.strip_prefix("not available: ") {
         Some(why) if has(current(), why) => t(why).to_string(),
