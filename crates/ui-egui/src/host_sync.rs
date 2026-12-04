@@ -51,7 +51,7 @@ pub struct HostSync {
     /// The revision a `stale` refusal was last answered at (by sending the bundle again). Refused again at the same
     /// one means re-sending cannot help: the page resyncs instead. Cleared when my bundle is ordered.
     stale_at: Option<u64>,
-    /// Ops per bundle after `invalid`/`limit` refusals (halved each time); `None` is [`MAX_BUNDLE_OPS`]. Back to it when
+    /// Ops per bundle after `invalid`/`limit` refusals (half the refused bundle each time); `None` is [`MAX_BUNDLE_OPS`]. Back to it when
     /// my bundle is ordered.
     ops_cap: Option<usize>,
     /// After such a refusal nothing goes out until this time (ms).
@@ -285,11 +285,12 @@ impl WordApp {
             return;
         }
         let Some(sync) = self.session.sync.as_mut() else { return };
-        let Some(out) = sync.resend().map(|b| b.seq) else { return };
+        let Some((out, n)) = sync.resend().map(|b| (b.seq, b.ops.len())) else { return };
         if seq.is_some_and(|s| s != out) {
             return;
         }
-        let cap = self.host_sync.ops_cap.unwrap_or(MAX_BUNDLE_OPS);
+        // Halved from the refused bundle's size (it may be far below the most allowed), so one op alone is reached soon.
+        let cap = self.host_sync.ops_cap.unwrap_or(MAX_BUNDLE_OPS).min(n);
         if cap <= 1 {
             return self.resync(&format!("the server refused a change whatever its size ({reason})"));
         }
@@ -1099,8 +1100,10 @@ mod tests {
         assert!(total >= 4, "{sent}");
         let reject = |m: &Value, reason: &str| json!({ "type": "wordcraft:collab-reject", "seq": m["seq"], "region": "doc", "reason": reason });
         let mut sizes = vec![];
+        // Halved from the size of the refused bundle, not from the most a bundle may hold: one op alone within log2 of it.
+        let most = total.ilog2() as usize + 1;
         for round in 0.. {
-            assert!(round < 20, "never resynced");
+            assert!(round <= most, "never resynced: {sizes:?}");
             a.host_sync.inbox.push_back(reject(&sent, if round % 2 == 0 { "invalid" } else { "limit" }));
             a.pump_sync();
             if resyncs(&a) > 0 {
@@ -1116,6 +1119,7 @@ mod tests {
             sizes.push(sent["data"]["ops"].as_array().unwrap().len());
         }
         assert!(sizes.windows(2).all(|w| w[1] <= w[0]), "{sizes:?}");
+        assert!(sizes[0] <= total / 2, "{total} -> {sizes:?}");
         assert_eq!(sizes.last(), Some(&1), "{sizes:?}");
         assert!(body_text(&a).contains("four"), "the edits stay for the reset");
     }
@@ -1124,12 +1128,16 @@ mod tests {
     #[test]
     fn an_ordered_bundle_restores_the_full_bundle_size() {
         let mut a = joined();
-        a.run("text.insert", json!({"text": "x"})).unwrap();
+        for w in ["one ", "two "] {
+            a.run("text.insert", json!({"text": w})).unwrap();
+            a.run("caret.docStart", json!({})).unwrap();
+        }
         a.pump_sync();
         let m = changed(&mut a).pop().unwrap();
+        let n = m["data"]["ops"].as_array().unwrap().len();
         a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-reject", "seq": m["seq"], "region": "doc", "reason": "limit" }));
         a.pump_sync();
-        assert_eq!(a.host_sync.ops_cap, Some(MAX_BUNDLE_OPS / 2));
+        assert_eq!(a.host_sync.ops_cap, Some(n / 2));
         a.host_sync.hold_until = Some(0.0);
         a.pump_sync();
         let m = changed(&mut a).pop().unwrap();
