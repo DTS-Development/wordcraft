@@ -317,7 +317,7 @@ impl WordApp {
                 .map(|lost| {
                     if lost > 0 {
                         log::warn!("sync reset: {lost} unconfirmed edit(s) could not be kept");
-                        self.status(crate::i18n::fmt(tl!("{lost} edit(s) made while offline could not be kept."), &[("lost", &lost.to_string())]));
+                        self.status(crate::i18n::fmt(tl!("{lost} edit(s) could not be kept while catching up with the server."), &[("lost", &lost.to_string())]));
                     }
                 })
                 .map_err(|e| e.to_string()),
@@ -399,7 +399,9 @@ impl WordApp {
             return false;
         }
         if let Some(why) = self.host_sync.lease_denied.clone() {
-            self.status(crate::i18n::fmt(tl!("{id} could not run: {why}."), &[("id", id), ("why", &why)]));
+            // Named as the ribbon and menus name it.
+            let name = self.session.registry.get(id).map_or_else(|| id.to_string(), |spec| tl!(spec.label).to_string());
+            self.status(crate::i18n::fmt(tl!("{id} could not run: {why}."), &[("id", &name), ("why", &why)]));
             return false;
         }
         if self.host_sync.held.len() >= HELD_MAX {
@@ -1134,5 +1136,34 @@ mod tests {
         a.host_sync.inbox.push_back(entry(1, &m, true));
         a.pump_sync();
         assert_eq!(a.host_sync.ops_cap, None);
+    }
+
+    /// Status lines about simultaneous editing are short, in the interface's language, and name commands as the menus
+    /// do: no engine details, no command ids (S2).
+    #[test]
+    fn sync_status_lines_are_short_and_translated() {
+        let hangul = |s: &str| s.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c));
+        // An edit out of step with the state.
+        let mut a = joined();
+        let mut s = wordcraft_engine::Session::new(wordcraft_doc::Document::new());
+        s.run("insert.table", &json!({"rows": 1, "cols": 1})).unwrap();
+        let table = s.doc.body.iter().find(|b| !matches!(&***b, wordcraft_doc::Block::Para(_))).unwrap().clone();
+        a.session.doc.body.push(table);
+        assert!(a.run("text.insert", json!({"text": "x"})).is_err());
+        let st = status_text(&a);
+        assert!(!hangul(&st) && !st.contains("text.insert") && !st.contains("table"), "{st}");
+        // A command refused for lack of ids names the command as the ribbon does.
+        let mut a = joined();
+        a.run("text.insert", json!({"text": "word"})).unwrap();
+        drain_ids(&mut a);
+        a.host_sync.lease_denied = Some("no more".into());
+        let _ = a.run("review.newComment", json!({"text": "note"}));
+        let st = status_text(&a);
+        assert!(!st.contains("review.newComment") && st.contains("Comment"), "{st}");
+        // Edits lost on a reset are named for the resync, not for being offline.
+        crate::i18n::set_current(crate::i18n::Lang::from_code("ko").expect("ko registered"));
+        let ko = crate::i18n::fmt(tl!("{lost} edit(s) could not be kept while catching up with the server."), &[("lost", "2")]);
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        assert!(ko.contains("다시 맞추는"), "{ko}");
     }
 }

@@ -302,6 +302,15 @@ pub struct FindState {
 /// Why an edit is refused while simultaneous editing is still connecting ([`Session::sync_waiting`]).
 pub const SYNC_WAITING_TEXT: &str = "Simultaneous editing is connecting; you can edit once it is connected.";
 
+/// The status line for an edit simultaneous editing could not take (short and translatable; details go to the log).
+fn sync_error_text(e: &wordcraft_collab::SyncError) -> &'static str {
+    match e {
+        wordcraft_collab::SyncError::Diverged(_) => "The edit no longer fits the shared document, which is being loaded again.",
+        wordcraft_collab::SyncError::IdsExhausted => "Waiting for the server to give out more ids.",
+        wordcraft_collab::SyncError::Client(_) => "The edit could not be shared.",
+    }
+}
+
 #[derive(Clone)]
 struct Undo {
     label: String,
@@ -1162,7 +1171,11 @@ impl Session {
                 // Give the step back; the document did not change.
                 self.sel = sel;
                 if redo { self.redo.push(Arc::new(u)) } else { self.history.push(Arc::new(u)) }
-                self.status = e.to_string();
+                log::warn!("simultaneous editing: {} was not shared: {e}", if redo { "redo" } else { "undo" });
+                if let wordcraft_collab::SyncError::Diverged(why) = &e {
+                    self.sync_diverged = Some(why.clone());
+                }
+                self.status = sync_error_text(&e).to_string();
                 false
             }
         }
@@ -1633,8 +1646,10 @@ impl Session {
                         self.typing_open = *typing;
                         self.undo_evicted = *evicted;
                         self.column = column.clone();
-                        self.status = format!("{id}: {e}");
-                        return Err(CmdError::Failed(format!("{id}: {e}")));
+                        log::warn!("simultaneous editing: {id} was not shared: {e}");
+                        let why = sync_error_text(&e);
+                        self.status = why.to_string();
+                        return Err(CmdError::Failed(why.to_string()));
                     }
                 }
                 self.clamp_selection();

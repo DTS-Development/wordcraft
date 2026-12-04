@@ -2693,7 +2693,7 @@ preview	Title	제목
 	{name}   {height} × {width} in	{name}   {height} × {width} in
 	{id} could not run: {why}.	{id} 명령을 실행하지 못했습니다: {why}.
 	{n} command(s) could not run: {why}.	명령 {n}개를 실행하지 못했습니다: {why}.
-	{lost} edit(s) made while offline could not be kept.	연결이 끊긴 사이 한 편집 {lost}개를 살리지 못했습니다.
+	{lost} edit(s) could not be kept while catching up with the server.	서버와 다시 맞추는 동안 편집 {lost}개를 살리지 못했습니다.
 	Simultaneous editing is catching up with the server.	공동 편집이 서버와 다시 맞추는 중입니다.
 	A change was sent too late and is sent again.	변경이 늦게 도착해 다시 보냅니다.
 	Too many commands are waiting for ids from the server.	서버의 번호를 기다리는 명령이 너무 많습니다.
@@ -2706,3 +2706,6 @@ preview	Title	제목
 	Simultaneous editing is connecting; you can edit once it is connected.	공동 편집에 연결하는 중입니다. 연결되면 편집할 수 있습니다.
 	A change was too large to share; it is tried again shortly.	변경이 너무 커서 공유하지 못했습니다. 잠시 뒤 다시 보냅니다.
 	A change couldn't be shared; it is tried again shortly.	변경을 공유하지 못했습니다. 잠시 뒤 다시 보냅니다.
+	The edit no longer fits the shared document, which is being loaded again.	편집이 공유 문서와 맞지 않아 문서를 다시 불러옵니다.
+	Waiting for the server to give out more ids.	서버가 번호를 더 주기를 기다리는 중입니다.
+	The edit could not be shared.	편집을 공유하지 못했습니다.
