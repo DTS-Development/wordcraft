@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use wordcraft_collab::{Entry, WordOp, sync_document};
 use wordcraft_doc::Document;
 
-use crate::Session;
+use crate::{Selection, Session};
 
 struct Rng(u64);
 impl Rng {
@@ -337,7 +337,11 @@ fn undo_puts_the_caret_back_where_it_was_after_others_typed_in_front() {
 
 /// A's edit, then B's typed into the empty last paragraph arrives (before A's own comes back), then A undoes.
 fn undo_after_others_typed_elsewhere(edit: &dyn Fn(&mut Session)) -> (Session, Session) {
-    let init = start();
+    undo_after_others_typed_elsewhere_from(&start(), edit)
+}
+
+fn undo_after_others_typed_elsewhere_from(init: &Document, edit: &dyn Fn(&mut Session)) -> (Session, Session) {
+    let init = init.clone();
     let mut plain = Session::new(init.clone());
     edit(&mut plain);
     plain.run("edit.undo", &json!({})).unwrap();
@@ -378,6 +382,29 @@ fn undo_of_a_joined_paragraph_puts_the_caret_back_after_others_typed_elsewhere()
         s.run("text.backspace", &json!({})).unwrap();
     });
     assert_eq!(a.doc.plain_text(wordcraft_doc::StoryRef::Body).lines().take(2).collect::<Vec<_>>(), ["first paragraph", "second paragraph"]);
+    assert_eq!((&a.sel.anchor, &a.sel.focus), (&plain.sel.anchor, &plain.sel.focus));
+}
+
+/// Undoing a deleted table row puts the caret back in that row, not in the row that took its place, though B typed
+/// elsewhere (S10: the step's table no longer has the same rows, so its own selection is used).
+#[test]
+fn undo_of_a_deleted_row_puts_the_caret_back_in_it_after_others_typed_elsewhere() {
+    let mut s = Session::new(start());
+    s.run("caret.docEnd", &json!({})).unwrap();
+    s.run("insert.table", &json!({"rows": 3, "cols": 2})).unwrap();
+    let t = s.doc.body.iter().position(|b| matches!(&**b, wordcraft_doc::Block::Table(_))).unwrap() as u32;
+    let cell = |r: u32| wordcraft_doc::Pos { story: wordcraft_doc::StoryRef::Body, path: wordcraft_doc::Path(vec![t, r, 0, 0]), off: 0 };
+    for r in 0..3 {
+        s.sel = Selection::caret(cell(r));
+        s.run("text.insert", &json!({"text": format!("row{r}")})).unwrap();
+    }
+    let init = s.doc.clone();
+    let (plain, a) = undo_after_others_typed_elsewhere_from(&init, &|s| {
+        s.sel = Selection::caret(wordcraft_doc::Pos { off: 2, ..cell(1) });
+        s.run("table.deleteRow", &json!({})).unwrap();
+    });
+    assert!(a.doc.plain_text(wordcraft_doc::StoryRef::Body).contains("row1"));
+    assert_eq!(plain.sel.focus.path.0[..2], [t, 1]);
     assert_eq!((&a.sel.anchor, &a.sel.focus), (&plain.sel.anchor, &plain.sel.focus));
 }
 

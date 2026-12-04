@@ -1201,10 +1201,12 @@ impl Session {
         let Some(sync) = self.sync.as_mut() else { return Ok(false) };
         // Undo steps not placed in the shared text yet are, before the edits move them. Nothing of others' came since
         // such a step was made, so its document is still the one Undo brings back: its selection is placed there
-        // (table ids from the current state; a step whose table is gone gets no marks and keeps `sel`).
+        // (table ids are found by position in the current state, so a place in a table cell is only marked when the
+        // tables on its way have the same count, rows and columns then and now; otherwise the step keeps `sel`).
+        let now = &self.doc;
         for u in self.history.iter_mut().chain(self.redo.iter_mut()).filter(|u| u.marks.is_none()) {
             let u = Arc::make_mut(u);
-            let mark = |p: &Pos| wordcraft_collab::cursor::anchor(&u.doc, sync.local_state(), p);
+            let mark = |p: &Pos| same_tables(&u.doc, now, p).then(|| wordcraft_collab::cursor::anchor(&u.doc, sync.local_state(), p)).flatten();
             u.marks = Some([mark(&u.sel.anchor), mark(&u.sel.focus)]);
         }
         // The caret, the selection and the tracked places move with the edits (a composition in progress follows the caret).
@@ -1772,4 +1774,30 @@ pub fn blank_document(region: &wordcraft_geom::Region) -> Document {
     d.last_section.page_w = w;
     d.last_section.page_h = h;
     d
+}
+
+/// Whether the tables a place goes through (its path in table cells) have the same number of tables beside them, rows
+/// and columns in `a` and `b`, so finding them again by position lands on the same row and column.
+fn same_tables(a: &Document, b: &Document, pos: &Pos) -> bool {
+    use wordcraft_doc::{Block, Blocks};
+    let (Some(mut x), Some(mut y)) = (a.story(pos.story), b.story(pos.story)) else { return false };
+    let tables = |bs: &Blocks| bs.iter().filter(|t| matches!(&***t, Block::Table(_))).count();
+    let p = &pos.path.0;
+    let mut i = 0;
+    while i + 2 < p.len() {
+        let (Some(Block::Table(s)), Some(Block::Table(t))) = (x.get(p[i] as usize).map(|b| &**b), y.get(p[i] as usize).map(|b| &**b))
+        else {
+            return false;
+        };
+        if tables(x) != tables(y) || s.rows.len() != t.rows.len() || s.grid.len() != t.grid.len() {
+            return false;
+        }
+        let (r, c) = (p[i + 1] as usize, p[i + 2] as usize);
+        let (Some(sc), Some(tc)) = (s.rows.get(r).and_then(|w| w.cells.get(c)), t.rows.get(r).and_then(|w| w.cells.get(c))) else {
+            return false;
+        };
+        (x, y) = (&sc.blocks, &tc.blocks);
+        i += 3;
+    }
+    true
 }
