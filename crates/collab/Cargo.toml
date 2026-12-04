@@ -13,7 +13,7 @@ wordcraft-doc = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # 공유 변환 크레이트(git 의존 + 고정 커밋).
-craft-collab-ot = { git = "https://github.com/DTS-Development/craft-collab-ot.git", rev = "f045ec66084716e0f80e25ddc7ce9f662e4cf69a" }
+craft-collab-ot = { git = "https://github.com/DTS-Development/craft-collab-ot.git", rev = "3205d82ea74c8757dcdb96b0968fccf37ec2ef78" }
 
 [dev-dependencies]
 wordcraft-docx = { workspace = true }
