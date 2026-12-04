@@ -442,6 +442,16 @@ pub fn prefixed(prefix: &str, rest: &str) -> String {
     fmt(t(&format!("{prefix} {{action}}")), &[("action", t(rest))])
 }
 
+/// An engine error for the status line in the current language. A refused command reads
+/// `not available: {why}` (`CmdError::Disabled`); when the catalog has `why`, its translation
+/// alone is shown, as the prefix has none. Anything else is translated whole where it can be.
+pub fn engine_error(e: &str) -> String {
+    match e.strip_prefix("not available: ") {
+        Some(why) if has(current(), why) => t(why).to_string(),
+        _ => t(e).to_string(),
+    }
+}
+
 /// Fill `{name}` placeholders in one pass. Unknown placeholders stay as written, and inserted
 /// values are never read as templates again, so a file name containing `{n}` stays intact.
 pub fn fmt(template: &str, args: &[(&str, &str)]) -> String {

@@ -246,7 +246,7 @@ impl WordApp {
                     // Run the held commands now that ids are here (one that runs dry again is held again).
                     for (id, params) in std::mem::take(&mut self.host_sync.held) {
                         if let Err(e) = self.run(&id, params) {
-                            self.status(e);
+                            self.status(crate::i18n::engine_error(&e));
                         }
                     }
                 }
@@ -710,6 +710,23 @@ mod tests {
     }
     fn status_text(a: &WordApp) -> String {
         a.status_msg.as_ref().map(|s| s.0.clone()).unwrap_or_default()
+    }
+
+    /// Typing before the first sync state is refused, and the status line says why in the interface
+    /// language, not as the engine's English `not available: …`.
+    #[test]
+    fn the_connecting_refusal_is_shown_translated() {
+        let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), crate::Services::default());
+        a.host_opened = true;
+        a.host_sync.inbox.push_back(json!({ "type": "open", "sync": true }));
+        a.pump_sync();
+        assert!(a.session.sync_waiting);
+        crate::i18n::set_current(crate::i18n::Lang::from_code("ko").unwrap());
+        let r = a.run("text.insert", json!({"text": "Q"}));
+        let shown = status_text(&a);
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        assert!(r.is_err() && !body_text(&a).contains('Q'), "{r:?}");
+        assert_eq!(shown, "공동 편집에 연결하는 중입니다. 연결되면 편집할 수 있습니다.");
     }
 
     /// A new lease is asked for when a quarter of the biggest lease is left, whatever size the server gave.

@@ -1196,7 +1196,7 @@ impl WordApp {
         self.after_command(id);
         if let Err(e) = &r {
             // Engine messages are English; the catalog translates the ones it knows.
-            self.status(tl!(e).to_string());
+            self.status(i18n::engine_error(e));
         }
         r
     }
