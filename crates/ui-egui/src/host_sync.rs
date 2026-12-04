@@ -101,20 +101,25 @@ impl WordApp {
         match m.get("type").and_then(Value::as_str) {
             Some("open") => {
                 let hs = &mut self.host_sync;
-                hs.ready = false;
-                hs.lease_out = false;
-                hs.resyncing = false;
-                hs.held.clear();
-                hs.lease_denied = None;
-                hs.lease_retry_at = None;
-                hs.lease_retried = false;
-                hs.stale_at = None;
+                // Still syncing here means the document in step was kept: the open failed, or a resync's reset was
+                // already laid on the reloaded document. Its state stays as it is.
+                if self.session.sync.is_none() {
+                    hs.ready = false;
+                    hs.lease_out = false;
+                    hs.resyncing = false;
+                    hs.held.clear();
+                    hs.lease_denied = None;
+                    hs.lease_retry_at = None;
+                    hs.lease_retried = false;
+                    hs.stale_at = None;
+                }
                 let had = self.session.sync.is_some() || hs.reset_pending.is_some();
                 hs.on = m.get("sync").and_then(Value::as_bool) == Some(true) || had;
-                if !hs.on {
-                    self.session.sync_old = None;
-                } else if let Some(r) = hs.reset_pending.take() {
-                    self.start_or_reset_sync(r);
+                // Only a resync's reload (its reset state waiting) carries the last document's sync state over; any
+                // other open drops it, so one document's unconfirmed edits never land on another.
+                match hs.reset_pending.take() {
+                    Some(r) if hs.on => self.start_or_reset_sync(r),
+                    _ => self.session.sync_old = None,
                 }
             }
             Some("wordcraft:collab-sync-state") if self.host_sync.on => {
@@ -137,6 +142,8 @@ impl WordApp {
                     }
                 } else {
                     if self.session.sync.is_none() {
+                        // A first state starts afresh: nothing of an earlier document is carried over.
+                        self.session.sync_old = None;
                         self.start_or_reset_sync(reset);
                     } else if let (Some(f), Some(sync)) = (floor, self.session.sync.as_mut()) {
                         sync.welcome_floor(f);
@@ -904,5 +911,50 @@ mod tests {
         assert!(a.session.dirty, "nothing is marked saved");
         let (name, bytes, _, _) = a.sync_snapshot().unwrap().unwrap();
         assert!(!opened(&name, &bytes).contains("mine"), "the server's copy leaves it out");
+    }
+
+    /// Another document opened in the same page (W2): the first one's unconfirmed edits stay with it and
+    /// never land on the new one, whether a non-synced document was opened in between or not.
+    #[test]
+    fn a_new_document_does_not_take_over_the_last_ones_edits() {
+        for between in [false, true] {
+            let mut a = joined();
+            a.run("text.insert", json!({"text": "AAA"})).unwrap();
+            a.pump_sync();
+            a.host_sync.outbox.clear();
+            if between {
+                a.session.set_document(wordcraft_doc::Document::new());
+                a.host_sync.inbox.push_back(json!({ "type": "open", "sync": false }));
+                a.pump_sync();
+            }
+            a.session.set_document(wordcraft_doc::Document::new());
+            a.host_sync.inbox.push_back(json!({ "type": "open", "sync": true }));
+            a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-sync-state", "rev": 7, "reset": false, "floor": 7 }));
+            a.pump_sync();
+            assert!(!body_text(&a).contains("AAA"), "between={between}: {}", body_text(&a));
+            let sync = a.session.sync.as_ref().expect("the new document syncs");
+            assert!(!sync.has_pending(), "between={between}: nothing of the old document is waiting to go out");
+            assert_eq!(sync.rev(), 7);
+            assert!(changed(&mut a).is_empty());
+        }
+    }
+
+    /// A resync reload whose reset state is handled after the document was replaced (the reset comes first in the
+    /// queue, the open marker after it): the edits are laid back, and the page keeps sending.
+    #[test]
+    fn a_reset_handled_before_its_open_marker_keeps_sending() {
+        let mut a = joined();
+        a.run("text.insert", json!({"text": "mine"})).unwrap();
+        a.pump_sync();
+        a.host_sync.outbox.clear();
+        a.session.set_document(wordcraft_doc::Document::new());
+        a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-sync-state", "rev": 3, "reset": true, "floor": 3 }));
+        a.host_sync.inbox.push_back(json!({ "type": "open", "sync": true }));
+        a.pump_sync();
+        assert!(body_text(&a).contains("mine"), "{}", body_text(&a));
+        assert!(!changed(&mut a).is_empty(), "the laid-back edit goes out");
+        a.run("text.insert", json!({"text": " more"})).unwrap();
+        a.pump_sync();
+        assert!(a.host_sync.ready, "still ready after the open marker");
     }
 }
