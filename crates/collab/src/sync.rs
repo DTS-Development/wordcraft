@@ -190,24 +190,70 @@ impl WordSync {
     }
 
     /// 로컬 편집 한 번(엔진 문서 `before` -> `after`)을 op로 뽑아 쌓는다. 바뀐 게 없으면 아무 일도 없다.
-    /// 돌려주는 값: 이 편집을 되돌리는 op 열(편집 직후 상태에 적용한다).
+    /// 돌려주는 값: 이 편집을 되돌리는 op 열(편집 직후 상태에 적용한다). 실패하면 로컬 상태는 그대로다.
     pub fn local_edit(&mut self, before: &Document, after: &mut Document) -> Result<Vec<WordOp>, SyncError> {
+        Ok(self.local_edit_steps(before, &mut [], after)?.pop().unwrap_or_default())
+    }
+
+    /// 명령 하나가 되돌리기 단계를 여럿 쌓았을 때(친 글 뒤 자동 고침 등): `before` -> `mids`의 각 문서 -> `after`를
+    /// 구간마다 op로 뽑아 한꺼번에 쌓는다. `mids`는 뒤 단계들이 되돌릴 때 돌아갈 문서(그 단계의 스냅숏)다.
+    /// 돌려주는 값: 구간마다 그 구간을 되돌리는 op 열(`mids.len() + 1`개, 각 구간 직후 상태에 적용한다).
+    /// 하나라도 실패하면 로컬 상태는 그대로고 아무것도 쌓지 않는다.
+    pub fn local_edit_steps(&mut self, before: &Document, mids: &mut [Document], after: &mut Document) -> Result<Vec<Vec<WordOp>>, SyncError> {
         self.ids.reset_exhausted();
         // 새로 생긴 변경 추적은 이 연결이 빌린 id 구간에서 번호를 받는다(문서에 적어 두어 다음 편집이 같은 번호를 쓴다).
         for r in after.revisions.iter_mut().filter(|r| r.id == 0) {
             r.id = self.ids.take().ok_or(SyncError::IdsExhausted)?;
         }
-        let ops = diff_docs(&self.local, before, after, &mut self.ids).map_err(SyncError::Diverged)?;
+        // 중간 문서의 새 변경 추적은 끝 문서의 같은 변경(종류·글쓴이·날짜)의 번호를 쓴다. 다음 구간이 번호 바뀜을 차이로 보지 않게.
+        for m in mids.iter_mut() {
+            let ids = crate::ops::revision_ids(after, m, &mut self.ids);
+            for (r, id) in m.revisions.iter_mut().zip(ids) {
+                r.id = id;
+            }
+        }
+        if self.ids.is_exhausted() {
+            return Err(SyncError::IdsExhausted);
+        }
+        let mut all = Vec::new();
+        let mut steps = Vec::with_capacity(mids.len() + 1);
+        // 지금까지 적용한 op를 모두 되돌리는 열(최신 것부터). 실패하면 이걸로 로컬 상태를 되돌린다.
+        let mut undo: Vec<WordOp> = Vec::new();
+        let mut from: &Document = before;
+        for to in mids.iter().chain(std::iter::once(&*after)) {
+            match self.take_segment(from, to, &mut undo) {
+                Ok((ops, inverse)) => {
+                    all.extend(ops);
+                    steps.push(inverse);
+                }
+                Err(e) => {
+                    for op in &undo {
+                        let _ = self.local.apply(op);
+                    }
+                    return Err(e);
+                }
+            }
+            from = to;
+        }
+        self.client.local_edit(all);
+        Ok(steps)
+    }
+
+    /// 한 구간(`from` -> `to`)을 op로 뽑아 로컬 상태에 적용한다. 적용한 op의 되돌림은 `undo` 앞에도 붙인다
+    /// (실패해도 그때까지 적용한 것은 `undo`에 있다).
+    fn take_segment(&mut self, from: &Document, to: &Document, undo: &mut Vec<WordOp>) -> Result<(Vec<WordOp>, Vec<WordOp>), SyncError> {
+        let ops = diff_docs(&self.local, from, to, &mut self.ids).map_err(SyncError::Diverged)?;
         if self.ids.is_exhausted() {
             return Err(SyncError::IdsExhausted);
         }
         let mut inverse = Vec::new();
         for op in &ops {
-            inverse.splice(0..0, op.invert(&self.local));
+            let inv = op.invert(&self.local);
             self.local.apply(op).map_err(|e| SyncError::Diverged(e.to_string()))?;
+            undo.splice(0..0, inv.iter().cloned());
+            inverse.splice(0..0, inv);
         }
-        self.client.local_edit(ops);
-        Ok(inverse)
+        Ok((ops, inverse))
     }
 
     /// 되돌리기·다시 하기: 이미 op 모양인 편집을 로컬 상태와 문서에 적용하고 보낼 묶음에 쌓는다.
@@ -890,6 +936,72 @@ mod tests {
         let bu = a.sync.next_send().unwrap();
         b.sync.receive(&Entry { rev: 3, base: bu.base, own: false, ops: bu.ops }, &mut b.doc).unwrap();
         assert_eq!(a.doc.body, b.doc.body);
+    }
+
+    fn set_text(d: &mut Document, para_i: usize, s: &str) {
+        let Block::Para(p) = &*d.body[para_i] else { panic!() };
+        let mut p = p.clone();
+        p.delete(0, p.text.len()).unwrap();
+        p.insert_text(0, s, &CharProps::default()).unwrap();
+        d.body[para_i] = Arc::new(Block::Para(p));
+    }
+
+    /// 한 명령이 되돌리기 단계 둘을 쌓았다(친 글 뒤 자동 고침): 단계마다 제 되돌림 op를 받는다.
+    #[test]
+    fn one_command_with_two_undo_steps_gets_an_inverse_for_each() {
+        let (mut a, mut b) = pair();
+        let before = a.doc.clone();
+        type_at(&mut a.doc, 0, 0, "teh ");
+        let mid = a.doc.clone();
+        set_text(&mut a.doc, 0, "the 첫 단락");
+        let mut mids = [mid];
+        let invs = a.sync.local_edit_steps(&before, &mut mids, &mut a.doc).unwrap();
+        assert_eq!(invs.len(), 2);
+        // 나중 단계(자동 고침)만 되돌리면 친 글이 남고, 앞 단계까지 되돌리면 치기 전으로 간다.
+        a.sync.apply_local(&invs[1], &mut a.doc).unwrap();
+        assert_eq!(text_of(&a.doc, 0), "teh 첫 단락");
+        a.sync.apply_local(&invs[0], &mut a.doc).unwrap();
+        assert_eq!(text_of(&a.doc, 0), "첫 단락");
+        let sent = a.sync.next_send().unwrap();
+        b.sync.receive(&Entry { rev: 1, base: sent.base, own: false, ops: sent.ops }, &mut b.doc).unwrap();
+        assert_eq!(a.doc.body, b.doc.body);
+    }
+
+    /// 중간 문서에 새로 생긴 변경 추적은 끝 문서의 같은 변경과 같은 번호를 받는다(다음 단계가 번호 바뀜을 차이로 보지 않는다).
+    #[test]
+    fn a_tracked_change_keeps_its_number_across_the_steps_of_one_command() {
+        let (mut a, _) = pair();
+        let before = a.doc.clone();
+        type_at(&mut a.doc, 0, 0, "x");
+        a.doc.revisions.push(wordcraft_doc::Revision::new(wordcraft_doc::RevisionKind::Insert, "A", "d1"));
+        let mid = a.doc.clone();
+        type_at(&mut a.doc, 0, 1, "y");
+        let mut mids = [mid];
+        let invs = a.sync.local_edit_steps(&before, &mut mids, &mut a.doc).unwrap();
+        assert_ne!(a.doc.revisions[0].id, 0);
+        assert_eq!(mids[0].revisions[0].id, a.doc.revisions[0].id);
+        assert!(!invs[1].iter().any(|op| matches!(op, WordOp::Reg(r) if r.key.starts_with("rv:"))), "두 번째 단계는 변경 추적을 건드리지 않는다: {:?}", invs[1]);
+    }
+
+    /// 구간 하나가 중간에 실패한 편집은 앞 구간에서 적용한 op까지 로컬 상태에서 되돌리고 보낼 묶음에도 쌓지 않는다.
+    #[test]
+    fn an_edit_that_fails_halfway_leaves_the_state_as_it_was() {
+        let (mut a, _) = pair();
+        let before = a.doc.clone();
+        type_at(&mut a.doc, 0, 0, "앞");
+        let mid = a.doc.clone();
+        // 다음 구간은 표 첫 칸의 글을 고친다.
+        let Block::Table(t) = Arc::make_mut(&mut a.doc.body[1]) else { panic!() };
+        let Block::Para(p) = Arc::make_mut(&mut t.rows[0].cells[0].blocks[0]) else { panic!() };
+        p.insert_text(0, ">", &CharProps::default()).unwrap();
+        // 상태의 행 목록을 하나 줄여 표가 상태와 어긋나게 한다: 본문 글 구간은 맞고 칸 구간에서 실패한다.
+        let rows = a.sync.local.seqs.keys().find(|k| k.starts_with("rows:")).cloned().unwrap();
+        a.sync.local.seqs.get_mut(&rows).unwrap().0.pop();
+        let broken = a.sync.local.clone();
+        let r = a.sync.local_edit_steps(&before, &mut [mid], &mut a.doc);
+        assert!(matches!(r, Err(SyncError::Diverged(_))), "{r:?}");
+        assert_eq!(a.sync.local, broken, "앞 구간에서 적용한 본문 op도 되돌려진다");
+        assert!(!a.sync.has_pending(), "보낼 묶음에 쌓이지 않는다");
     }
 
     /// 오래 끊겼다가 새 저장본으로 다시 열 때: id 표가 있으면 표·열 편집까지 모두 다시 얹힌다.
