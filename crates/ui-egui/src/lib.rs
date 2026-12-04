@@ -2238,6 +2238,9 @@ impl WordApp {
         if let Some(wait) = self.session.recovery_wait() {
             ctx.request_repaint_after(wait);
         }
+        if let Some(ms) = self.sync_wake_in() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(ms.ceil() as u64));
+        }
         self.autosave_tick(now_ms());
         if self.autosaves() && self.session.dirty {
             ctx.request_repaint_after(std::time::Duration::from_millis(1000));

@@ -173,6 +173,20 @@ impl WordSync {
     pub fn next_send(&mut self) -> Option<Batch<WordOp>> {
         self.client.next_send()
     }
+    /// [`Self::next_send`]이되 쌓인 편집을 앞에서부터 `max_ops`개, JSON `max_bytes` 안으로만 낸다(서버 한도로 거절되지
+    /// 않게). 한도보다 큰 op 하나는 혼자 나간다. 나머지는 다음 묶음으로 남는다.
+    pub fn next_send_capped(&mut self, max_ops: usize, max_bytes: usize) -> Option<Batch<WordOp>> {
+        let mut n = 0;
+        let mut bytes = 0;
+        for op in self.client.buffered().iter().take(max_ops.max(1)) {
+            bytes += serde_json::to_vec(op).map_or(0, |v| v.len()) + 1;
+            if n > 0 && bytes > max_bytes {
+                break;
+            }
+            n += 1;
+        }
+        self.client.next_send_upto(n)
+    }
     pub fn resend(&self) -> Option<Batch<WordOp>> {
         self.client.resend()
     }
@@ -1002,6 +1016,29 @@ mod tests {
         assert!(matches!(r, Err(SyncError::Diverged(_))), "{r:?}");
         assert_eq!(a.sync.local, broken, "앞 구간에서 적용한 본문 op도 되돌려진다");
         assert!(!a.sync.has_pending(), "보낼 묶음에 쌓이지 않는다");
+    }
+
+    /// 쌓인 편집은 op 수·JSON 크기 한도 안에서 앞에서부터 잘라 낸다. 한도보다 큰 op 하나는 혼자 나간다.
+    #[test]
+    fn bundles_are_cut_to_the_op_and_byte_limits() {
+        let (mut a, mut b) = pair();
+        for i in 0..5 {
+            let before = a.doc.clone();
+            type_at(&mut a.doc, 0, 0, &"x".repeat(1 + i * 100));
+            a.sync.local_edit(&before, &mut a.doc).unwrap();
+        }
+        let mut rev = 0;
+        let mut sizes = vec![];
+        while let Some(x) = a.sync.next_send_capped(2, 250) {
+            sizes.push(x.ops.len());
+            rev += 1;
+            let e = Entry { rev, base: x.base, own: false, ops: x.ops };
+            a.sync.receive(&Entry { own: true, ..e.clone() }, &mut a.doc).unwrap();
+            b.sync.receive(&e, &mut b.doc).unwrap();
+        }
+        // 1·101자 op는 함께(두 개 한도), 201·301·401자는 250바이트를 넘어 하나씩.
+        assert_eq!(sizes, vec![2, 1, 1, 1]);
+        assert_eq!(a.doc.body, b.doc.body);
     }
 
     /// 오래 끊겼다가 새 저장본으로 다시 열 때: id 표가 있으면 표·열 편집까지 모두 다시 얹힌다.

@@ -51,7 +51,21 @@ pub struct HostSync {
     /// The revision a `stale` refusal was last answered at (by sending the bundle again). Refused again at the same
     /// one means re-sending cannot help: the page resyncs instead. Cleared when my bundle is ordered.
     stale_at: Option<u64>,
+    /// Ops per bundle after `invalid`/`limit` refusals (halved each time); `None` is [`MAX_BUNDLE_OPS`]. Back to it when
+    /// my bundle is ordered.
+    ops_cap: Option<usize>,
+    /// After such a refusal nothing goes out until this time (ms).
+    hold_until: Option<f64>,
 }
+
+/// Ops in one bundle at most (the server takes 2,000; moving a bundle over others' changes costs more the longer it is).
+const MAX_BUNDLE_OPS: usize = 1_000;
+
+/// A bundle's ops in JSON at most (the server refuses a change over 1 MiB).
+const MAX_BUNDLE_BYTES: usize = 960 * 1024;
+
+/// Wait before sending again after an `invalid`/`limit` refusal.
+const REFUSED_RETRY_MS: f64 = 5000.0;
 
 /// Wait before asking again after a temporary refusal.
 const LEASE_RETRY_MS: f64 = 3000.0;
@@ -117,6 +131,8 @@ impl WordApp {
                     hs.lease_retry_at = None;
                     hs.lease_retried = false;
                     hs.stale_at = None;
+                    hs.ops_cap = None;
+                    hs.hold_until = None;
                 }
                 let had = self.session.sync.is_some() || hs.reset_pending.is_some();
                 hs.on = m.get("sync").and_then(Value::as_bool) == Some(true) || had;
@@ -165,6 +181,9 @@ impl WordApp {
                 let reason = m.get("reason").and_then(Value::as_str).unwrap_or("unknown");
                 if reason == "stale" {
                     return self.on_stale(num("seq"));
+                }
+                if matches!(reason, "invalid" | "limit") {
+                    return self.on_refused(num("seq"), reason);
                 }
                 // Any other refused change will never be confirmed: catch up with the server again (the host
                 // stops the page itself after too many resyncs).
@@ -258,6 +277,35 @@ impl WordApp {
         self.status(tl!("A change was sent too late and is sent again.").to_string());
     }
 
+    /// My bundle was refused as `invalid` (too many ops) or `limit` (too large): the same bundle would be refused again,
+    /// so after a pause the edits go out in bundles half the size. A single op refused again resyncs. A refusal naming a
+    /// bundle no longer in flight is ignored.
+    fn on_refused(&mut self, seq: Option<u64>, reason: &str) {
+        if self.host_sync.resyncing {
+            return;
+        }
+        let Some(sync) = self.session.sync.as_mut() else { return };
+        let Some(out) = sync.resend().map(|b| b.seq) else { return };
+        if seq.is_some_and(|s| s != out) {
+            return;
+        }
+        let cap = self.host_sync.ops_cap.unwrap_or(MAX_BUNDLE_OPS);
+        if cap <= 1 {
+            return self.resync(&format!("the server refused a change whatever its size ({reason})"));
+        }
+        sync.requeue();
+        self.host_sync.ops_cap = Some((cap / 2).max(1));
+        self.host_sync.hold_until = Some(crate::now_ms() + REFUSED_RETRY_MS);
+        self.status(if reason == "limit" { tl!("A change was too large to share; it is tried again shortly.") } else { tl!("A change couldn't be shared; it is tried again shortly.") }.to_string());
+    }
+
+    /// When the page should look at simultaneous editing again (a retry is due), in ms from now.
+    pub fn sync_wake_in(&self) -> Option<f64> {
+        let hs = &self.host_sync;
+        let at = [hs.hold_until, hs.lease_retry_at].into_iter().flatten().reduce(f64::min)?;
+        Some((at - crate::now_ms()).max(0.0))
+    }
+
     /// The document is the one at saved revision `rev`: start syncing it, or carry the earlier
     /// sync state (unconfirmed edits) over onto it.
     fn start_or_reset_sync(&mut self, r: Reset) {
@@ -284,6 +332,8 @@ impl WordApp {
                     sync.welcome_floor(f);
                 }
                 self.host_sync.stale_at = None;
+                self.host_sync.ops_cap = None;
+                self.host_sync.hold_until = None;
                 self.host_sync.ready = true;
             }
             Err(e) => self.sync_failed(&e),
@@ -321,6 +371,7 @@ impl WordApp {
             }
             if own {
                 self.host_sync.stale_at = None;
+                self.host_sync.ops_cap = None;
             }
         }
     }
@@ -424,8 +475,13 @@ impl WordApp {
         if !self.host_sync.lease_out && self.host_sync.lease_denied.is_none() && self.host_sync.lease_retry_at.is_none() && (retry_due || (low && !self.host_sync.lease_retried)) {
             self.ask_lease();
         }
+        if self.host_sync.hold_until.is_some_and(|t| crate::now_ms() < t) {
+            return;
+        }
+        self.host_sync.hold_until = None;
+        let cap = self.host_sync.ops_cap.unwrap_or(MAX_BUNDLE_OPS);
         let Some(sync) = self.session.sync.as_mut() else { return };
-        if let Some(b) = sync.next_send() {
+        if let Some(b) = sync.next_send_capped(cap, MAX_BUNDLE_BYTES) {
             self.host_sync.outbox.push(json!({
                 "type": "wordcraft:collab-changed",
                 "seq": b.seq,
@@ -480,12 +536,12 @@ mod tests {
         assert!(text(&b).contains("hello"), "b has a's text");
         assert!(!b.session.dirty, "a remote change does not dirty b");
         assert!(a.session.sync.as_ref().is_some_and(|s| !s.has_pending()), "a's change is confirmed");
-        // A refused change asks for a resync.
+        // A change refused for another reason than its size or age asks for a resync.
         c.host_opened = true;
         c.host_sync.inbox.extend([
             json!({ "type": "open", "sync": true }),
             json!({ "type": "wordcraft:collab-sync-state", "rev": 0, "reset": false, "floor": 0 }),
-            json!({ "type": "wordcraft:collab-reject", "seq": 1, "region": "doc", "reason": "invalid" }),
+            json!({ "type": "wordcraft:collab-reject", "seq": 1, "region": "doc", "reason": "role" }),
         ]);
         c.pump_sync();
         assert!(c.session.sync.is_some(), "the unconfirmed edits stay until the reset");
@@ -1023,5 +1079,60 @@ mod tests {
         y.host_sync.inbox.push_back(json!({ "type": "open", "sync": false }));
         y.pump_sync();
         y.run("text.insert", json!({"text": "plain"})).unwrap();
+    }
+
+    /// A bundle refused as `invalid` or `limit` (S6) is not answered by a resync that would send the same bundle
+    /// again: after a pause it goes out in bundles half the size, and only a single op refused again resyncs.
+    /// A refusal naming a bundle no longer in flight is ignored.
+    #[test]
+    fn a_refused_bundle_goes_again_in_smaller_bundles() {
+        let mut a = joined();
+        for w in ["one ", "two ", "three ", "four "] {
+            a.run("text.insert", json!({"text": w})).unwrap();
+            a.run("caret.docStart", json!({})).unwrap();
+        }
+        a.pump_sync();
+        let mut sent = changed(&mut a).pop().expect("sent");
+        let total = sent["data"]["ops"].as_array().unwrap().len();
+        assert!(total >= 4, "{sent}");
+        let reject = |m: &Value, reason: &str| json!({ "type": "wordcraft:collab-reject", "seq": m["seq"], "region": "doc", "reason": reason });
+        let mut sizes = vec![];
+        for round in 0.. {
+            assert!(round < 20, "never resynced");
+            a.host_sync.inbox.push_back(reject(&sent, if round % 2 == 0 { "invalid" } else { "limit" }));
+            a.pump_sync();
+            if resyncs(&a) > 0 {
+                break;
+            }
+            assert!(changed(&mut a).is_empty(), "not at once");
+            // A late refusal for the same bundle changes nothing.
+            a.host_sync.inbox.push_back(reject(&sent, "invalid"));
+            a.host_sync.hold_until = Some(0.0);
+            a.pump_sync();
+            assert_eq!(resyncs(&a), 0);
+            sent = changed(&mut a).pop().expect("sent again after the pause");
+            sizes.push(sent["data"]["ops"].as_array().unwrap().len());
+        }
+        assert!(sizes.windows(2).all(|w| w[1] <= w[0]), "{sizes:?}");
+        assert_eq!(sizes.last(), Some(&1), "{sizes:?}");
+        assert!(body_text(&a).contains("four"), "the edits stay for the reset");
+    }
+
+    /// My bundle ordered by the server lets bundles grow back to full size.
+    #[test]
+    fn an_ordered_bundle_restores_the_full_bundle_size() {
+        let mut a = joined();
+        a.run("text.insert", json!({"text": "x"})).unwrap();
+        a.pump_sync();
+        let m = changed(&mut a).pop().unwrap();
+        a.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-reject", "seq": m["seq"], "region": "doc", "reason": "limit" }));
+        a.pump_sync();
+        assert_eq!(a.host_sync.ops_cap, Some(MAX_BUNDLE_OPS / 2));
+        a.host_sync.hold_until = Some(0.0);
+        a.pump_sync();
+        let m = changed(&mut a).pop().unwrap();
+        a.host_sync.inbox.push_back(entry(1, &m, true));
+        a.pump_sync();
+        assert_eq!(a.host_sync.ops_cap, None);
     }
 }
