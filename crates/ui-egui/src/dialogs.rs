@@ -2739,7 +2739,7 @@ fn body(app: &mut WordApp, ui: &mut Ui, d: &mut Dialog) -> bool {
                 app.dialog = Some(d.clone());
                 let result = app.run("ui.recoveryDiscard", json!({"answer": answer}));
                 if let Err(e) = &result {
-                    app.status(e.clone());
+                    app.status(crate::i18n::engine_error(e));
                 }
                 return result.is_ok();
             }
