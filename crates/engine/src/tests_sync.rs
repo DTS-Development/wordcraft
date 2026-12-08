@@ -1,6 +1,8 @@
 //! Simultaneous editing at the engine level: sessions in sync mode run real commands (typing,
 //! tables, Undo/Redo), a server in the middle orders and delays the ops, and every document ends up equal.
 
+mod comments;
+
 use std::collections::VecDeque;
 
 use serde_json::{Value, json};
@@ -78,6 +80,11 @@ fn check_projection(s: &Session, what: &str) {
 }
 
 fn run(seed: u64, sites: usize, steps: usize) {
+    run_with(seed, sites, steps, random_command);
+}
+
+/// The sites after `steps` random commands (`command`) passed on in a random order, all received.
+fn run_with(seed: u64, sites: usize, steps: usize, command: fn(&mut Rng, &mut Session)) -> Vec<Session> {
     let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let init = start();
     let mut ss: Vec<Session> = (0..sites).map(|i| site(&init, i as u64 + 1)).collect();
@@ -111,7 +118,7 @@ fn run(seed: u64, sites: usize, steps: usize) {
                     eprintln!("site {c}:");
                 }
                 let was = brief(&ss[c].doc);
-                random_command(&mut r, &mut ss[c]);
+                command(&mut r, &mut ss[c]);
                 check_projection(&ss[c], &format!("seed {seed} site {c} after command (was {was:?})"));
             }
             1 => {
@@ -153,6 +160,7 @@ fn run(seed: u64, sites: usize, steps: usize) {
             panic!("seed {seed} site {i}: projection != document\n proj {:#?}\n doc  {:#?}", brief(&proj), brief(&s.doc));
         }
     }
+    ss
 }
 
 #[test]

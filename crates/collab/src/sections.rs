@@ -136,6 +136,21 @@ fn by_index<T: DeserializeOwned>(st: &WordDoc, prefix: &str) -> Result<Vec<T>, S
     st.reg_map(prefix).into_values().map(parse).collect()
 }
 
+/// 부모(거슬러 올라간 어느 주석이든)가 없는 답글을 뺀다. 답글을 다는 동안 다른 사람이 그 주석을 지우면 답글
+/// 레지스터만 남는데, 지우기가 이기므로(Word처럼 스레드째 지운다) 어느 참가자에게나 보이지 않게 한다.
+/// 답글은 본문에 표시가 없어(파트만 있다) 본문은 그대로다.
+fn without_orphans(mut comments: BTreeMap<u32, wordcraft_doc::Comment>) -> BTreeMap<u32, wordcraft_doc::Comment> {
+    loop {
+        let gone: Vec<u32> = comments.iter().filter(|(_, c)| c.parent.is_some_and(|p| !comments.contains_key(&p))).map(|(id, _)| *id).collect();
+        if gone.is_empty() {
+            return comments;
+        }
+        for id in gone {
+            comments.remove(&id);
+        }
+    }
+}
+
 /// 상태 -> 문서(이 영역들만). 바뀌지 않은 영역은 그대로 둔다.
 pub fn project(st: &WordDoc, doc: &mut Document) -> Result<(), StoryError> {
     let d = st.reg.0.get("sty:$d").cloned();
@@ -163,6 +178,7 @@ pub fn project(st: &WordDoc, doc: &mut Document) -> Result<(), StoryError> {
         .filter_map(|(k, v)| k.parse().ok().map(|id| (id, v)))
         .map(|(id, v)| parse(v).map(|c| (id, c)))
         .collect::<Result<_, _>>()?;
+    let comments = without_orphans(comments);
     if comments != doc.comments {
         doc.comments = comments;
     }
