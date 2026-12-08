@@ -7,12 +7,14 @@
 //! 동시에 일어나면 뒤쪽 항목이 한쪽 값으로 정리된다(수렴은 한다).
 
 use craft_collab_ot::reg::RegOp;
+use craft_collab_ot::text::TextOp;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use wordcraft_doc::Document;
 
+use crate::ops::part_key;
 use crate::revs::Revs;
 use crate::state::{WordDoc, WordOp};
 use crate::story::StoryError;
@@ -136,19 +138,66 @@ fn by_index<T: DeserializeOwned>(st: &WordDoc, prefix: &str) -> Result<Vec<T>, S
     st.reg_map(prefix).into_values().map(parse).collect()
 }
 
-/// 부모(거슬러 올라간 어느 주석이든)가 없는 답글을 뺀다. 답글을 다는 동안 다른 사람이 그 주석을 지우면 답글
+/// 부모(거슬러 올라간 어느 주석이든)가 없는 답글들. 답글을 다는 동안 다른 사람이 그 주석을 지우면 답글
 /// 레지스터만 남는데, 지우기가 이기므로(Word처럼 스레드째 지운다) 어느 참가자에게나 보이지 않게 한다.
 /// 답글은 본문에 표시가 없어(파트만 있다) 본문은 그대로다.
-fn without_orphans(mut comments: BTreeMap<u32, wordcraft_doc::Comment>) -> BTreeMap<u32, wordcraft_doc::Comment> {
+fn orphans(parents: &BTreeMap<u32, Option<u32>>) -> BTreeSet<u32> {
+    let mut gone = BTreeSet::new();
     loop {
-        let gone: Vec<u32> = comments.iter().filter(|(_, c)| c.parent.is_some_and(|p| !comments.contains_key(&p))).map(|(id, _)| *id).collect();
-        if gone.is_empty() {
-            return comments;
+        let more: Vec<u32> = parents
+            .iter()
+            .filter(|(id, p)| !gone.contains(*id) && p.is_some_and(|p| !parents.contains_key(&p) || gone.contains(&p)))
+            .map(|(id, _)| *id)
+            .collect();
+        if more.is_empty() {
+            return gone;
         }
-        for id in gone {
-            comments.remove(&id);
-        }
+        gone.extend(more);
     }
+}
+
+fn without_orphans(mut comments: BTreeMap<u32, wordcraft_doc::Comment>) -> BTreeMap<u32, wordcraft_doc::Comment> {
+    let parents = comments.iter().map(|(id, c)| (*id, c.parent)).collect();
+    for id in orphans(&parents) {
+        comments.remove(&id);
+    }
+    comments
+}
+
+/// 상태의 주석 id -> 부모 id.
+fn comment_parents(st: &WordDoc) -> BTreeMap<u32, Option<u32>> {
+    st.reg_map("cm:")
+        .into_iter()
+        .filter_map(|(k, v)| Some((k.parse().ok()?, v.get("parent").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok()))))
+        .collect()
+}
+
+/// 되돌리기·다시 하기로 다시 보이게 된 답글(`before`에서는 부모가 지워져 숨어 있었다)을 op로 다시 싣는다.
+/// 숨은 답글은 상태에만 있고 저장본(snapshot)에는 없어서, 그 뒤에 들어오거나 다시 연 참가자는 모른다.
+/// 그래서 답글 글을 새 part(`next_id`)에 통째로 넣고 답글이 그 part를 가리키게 다시 쓴 뒤 옛 part를 지운다.
+/// 새 키라서 답글을 이미 가진 참가자와 모르는 참가자가 같은 결과가 된다. id가 모자라면 `None`.
+pub fn revived_replies(before: &WordDoc, after: &WordDoc, next_id: &mut dyn FnMut() -> Option<u64>) -> Option<Vec<WordOp>> {
+    let hidden = orphans(&comment_parents(before));
+    let now = comment_parents(after);
+    let still = orphans(&now);
+    let mut out = Vec::new();
+    for r in hidden.iter().filter(|r| now.contains_key(r) && !still.contains(r)) {
+        let Some(mut v) = after.reg.0.get(&format!("cm:{r}")).cloned() else { continue };
+        let Some(old) = v.get("part").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok()) else { continue };
+        let old_key = part_key(old);
+        let Some(meta) = after.reg.0.get(&old_key).cloned() else { continue };
+        let new = u32::try_from(next_id()?).ok()?;
+        let new_key = part_key(new);
+        out.push(WordOp::Reg(RegOp::set(new_key.clone(), meta)));
+        let text = after.story(&old_key);
+        if !text.is_empty() {
+            out.push(WordOp::Text(TextOp { key: new_key, delta: text }));
+        }
+        v["part"] = json!(new);
+        out.push(WordOp::Reg(RegOp::set(format!("cm:{r}"), v)));
+        out.push(WordOp::Reg(RegOp::del(old_key)));
+    }
+    Some(out)
 }
 
 /// 상태 -> 문서(이 영역들만). 바뀌지 않은 영역은 그대로 둔다.

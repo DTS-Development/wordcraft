@@ -80,15 +80,62 @@ fn check_projection(s: &Session, what: &str) {
 }
 
 fn run(seed: u64, sites: usize, steps: usize) {
-    run_with(seed, sites, steps, random_command);
+    run_with(seed, sites, steps, random_command, false);
+}
+
+/// Everyone sends what they have, in site order; everyone receives everything.
+fn exchange_all(ss: &mut [&mut Session], rev: &mut u64) {
+    let mut out: Vec<(usize, u64, Vec<WordOp>)> = Vec::new();
+    for (i, s) in ss.iter_mut().enumerate() {
+        while let Some(x) = s.sync.as_mut().unwrap().next_send() {
+            out.push((i, x.base, x.ops));
+        }
+    }
+    for (from, base, ops) in out {
+        *rev += 1;
+        for (i, s) in ss.iter_mut().enumerate() {
+            s.sync_receive(&Entry { rev: *rev, base, own: i == from, ops: ops.clone() }).unwrap();
+        }
+    }
+}
+
+/// The saved file of `s`'s document (what the host keeps as the snapshot).
+fn snapshot(s: &Session) -> Document {
+    wordcraft_docx::read(&wordcraft_docx::write(&s.doc).unwrap()).unwrap()
+}
+
+/// `s`'s confirmed state as a document: what a snapshot holds, without the file's own renumbering
+/// (reading a docx gives parts new ids).
+fn confirmed(s: &Session) -> Document {
+    let mut d = s.doc.clone();
+    sync_document(s.sync.as_ref().unwrap().confirmed_state(), &mut d).unwrap();
+    d
+}
+
+/// `s` reopened from the snapshot `doc` at `rev`, as a late joiner (`reset` false, its id lease kept)
+/// or as the host's reload of the same session (`reset` true).
+fn reopen(s: &mut Session, doc: Document, rev: u64, reset: bool) {
+    if reset {
+        s.set_document(doc);
+        let old = s.sync_old.take().unwrap();
+        s.sync_reset(old, rev, None).unwrap();
+    } else {
+        let ids = s.sync.take().unwrap().ids;
+        *s = Session::new(doc);
+        s.enable_sync(rev, 0).unwrap();
+        s.sync.as_mut().unwrap().ids = ids;
+    }
 }
 
 /// The sites after `steps` random commands (`command`) passed on in a random order, all received.
-fn run_with(seed: u64, sites: usize, steps: usize, command: fn(&mut Rng, &mut Session)) -> Vec<Session> {
+/// With `reopens`, now and then a site with nothing of its own waiting reopens from the snapshot instead
+/// (late join or reload), and the server replays the log to it as transform context.
+fn run_with(seed: u64, sites: usize, steps: usize, command: fn(&mut Rng, &mut Session), reopens: bool) -> Vec<Session> {
     let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let init = start();
     let mut ss: Vec<Session> = (0..sites).map(|i| site(&init, i as u64 + 1)).collect();
     let mut log = 0u64;
+    let mut entries: Vec<Entry> = Vec::new();
     let mut up: Vec<VecDeque<(u64, Vec<WordOp>)>> = vec![VecDeque::new(); sites];
     let mut down: Vec<VecDeque<Entry>> = vec![VecDeque::new(); sites];
     let mut origin: Vec<VecDeque<usize>> = vec![VecDeque::new(); sites];
@@ -118,12 +165,27 @@ fn run_with(seed: u64, sites: usize, steps: usize, command: fn(&mut Rng, &mut Se
                     eprintln!("site {c}:");
                 }
                 let was = brief(&ss[c].doc);
-                command(&mut r, &mut ss[c]);
+                if reopens && r.below(20) == 0 && !ss[c].sync.as_ref().unwrap().has_pending() {
+                    let rev = ss[c].sync.as_ref().unwrap().rev();
+                    let doc = confirmed(&ss[c]);
+                    let reset = r.below(2) == 0;
+                    if std::env::var("DBG").is_ok() {
+                        eprintln!("  reopen at rev {rev} (reset {reset})");
+                    }
+                    reopen(&mut ss[c], doc, rev, reset);
+                    ss[c].sync.as_mut().unwrap().welcome_floor(0);
+                    for e in &entries[..rev as usize] {
+                        ss[c].sync_receive(&Entry { own: false, ..e.clone() }).unwrap_or_else(|x| panic!("seed {seed}: replay {x}"));
+                    }
+                } else {
+                    command(&mut r, &mut ss[c]);
+                }
                 check_projection(&ss[c], &format!("seed {seed} site {c} after command (was {was:?})"));
             }
             1 => {
                 let (base, ops) = up[c].pop_front().unwrap();
                 log += 1;
+                entries.push(Entry { rev: log, base, own: false, ops: ops.clone() });
                 for (i, q) in down.iter_mut().enumerate() {
                     q.push_back(Entry { rev: log, base, own: i == c, ops: ops.clone() });
                 }

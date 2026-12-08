@@ -275,13 +275,22 @@ impl WordSync {
     pub fn apply_local(&mut self, ops: &[WordOp], doc: &mut Document) -> Result<Vec<WordOp>, SyncError> {
         let mut inverse = Vec::new();
         let mut local = self.local.clone();
-        for op in ops {
+        let mut ops = ops.to_vec();
+        for op in &ops {
             inverse.splice(0..0, op.invert(&local));
             local.apply(op).map_err(|e| SyncError::Diverged(e.to_string()))?;
         }
+        // 지운 주석이 돌아오면서 다시 보이는 답글은 그 답글을 모르는 참가자(저장본으로 연 사람)도 받도록 함께 보낸다.
+        let ids = &self.ids;
+        let carried = crate::sections::revived_replies(&self.local, &local, &mut || ids.take()).ok_or(SyncError::IdsExhausted)?;
+        for op in &carried {
+            inverse.splice(0..0, op.invert(&local));
+            local.apply(op).map_err(|e| SyncError::Diverged(e.to_string()))?;
+        }
+        ops.extend(carried);
         sync_document(&local, doc).map_err(|e| SyncError::Diverged(e.to_string()))?;
         self.local = local;
-        self.client.local_edit(ops.to_vec());
+        self.client.local_edit(ops);
         Ok(inverse)
     }
 

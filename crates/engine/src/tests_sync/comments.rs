@@ -142,6 +142,34 @@ fn a_reply_to_a_deleted_comment_comes_back_when_the_delete_is_undone() {
     }
 }
 
+/// a replies while b deletes the comment; then a reopens from the snapshot (joins late, or the host
+/// reloads it) and b takes back its delete: all see the thread back with the reply.
+#[test]
+fn a_reply_hidden_by_a_delete_comes_back_for_one_who_reopened_from_the_snapshot() {
+    for first in [0, 1] {
+        for reset in [false, true] {
+            let (mut a, mut b, id, mut rev) = with_thread();
+            a.run("review.reply", &json!({"id": id, "text": "ra"})).unwrap();
+            b.run("review.deleteComment", &json!({"id": id})).unwrap();
+            exchange(&mut a, &mut b, first, &mut rev);
+            assert!(comments(&a).is_empty());
+            let doc = snapshot(&a);
+            reopen(&mut a, doc, rev, reset);
+            b.run("edit.undo", &json!({})).unwrap();
+            exchange_all(&mut [&mut a, &mut b], &mut rev);
+            let what = format!("first {first} reset {reset}");
+            assert_eq!(comments(&a), comments(&b), "{what}");
+            assert_eq!(a.doc.comments, b.doc.comments, "{what}");
+            assert_eq!(a.doc.body, b.doc.body, "{what}");
+            assert_eq!(comments(&b), vec![("ra".into(), Some("t".into()), false), ("t".into(), None, false)], "{what}");
+            // And taken back again: gone for both.
+            b.run("edit.redo", &json!({})).unwrap();
+            exchange_all(&mut [&mut a, &mut b], &mut rev);
+            assert!(comments(&a).is_empty() && comments(&b).is_empty(), "{what}");
+        }
+    }
+}
+
 /// One random step of the comment fuzz: comments made, replied to, edited, resolved and deleted,
 /// among typing and undo.
 fn random_comment_command(r: &mut Rng, s: &mut Session) {
@@ -160,11 +188,14 @@ fn random_comment_command(r: &mut Rng, s: &mut Session) {
         12 => ("edit.undo", json!({})),
         _ => ("edit.redo", json!({})),
     };
-    let _ = s.run(id, &params);
+    let res = s.run(id, &params);
+    if std::env::var("DBG").is_ok() {
+        eprintln!("  {id} {params} -> {}", if res.is_ok() { "ok" } else { "err" });
+    }
 }
 
-/// Several people working on a few comments at once, with undo and redo: all end with the same
-/// body, the same comments and the same comment texts.
+/// Several people working on a few comments at once, with undo and redo, some reopening from the
+/// snapshot on the way: all end with the same body, the same comments and the same comment texts.
 #[test]
 fn random_comment_commands_converge() {
     let only: Option<u64> = std::env::var("SEED").ok().and_then(|v| v.parse().ok());
@@ -174,14 +205,30 @@ fn random_comment_commands_converge() {
         if only.is_some_and(|o| o != seed) {
             continue;
         }
-        for sites in 2..=3 {
-            let ss = run_with(seed, sites, 40, random_comment_command);
-            replies += ss[0].doc.comments.values().filter(|c| c.parent.is_some()).count() as u64;
-            for (i, s) in ss.iter().enumerate().skip(1) {
-                assert_eq!(s.doc.comments, ss[0].doc.comments, "seed {seed} sites {sites} site {i}: comments differ");
-                assert_eq!(comments(s), comments(&ss[0]), "seed {seed} sites {sites} site {i}: comment texts differ");
-            }
-        }
+        replies += comment_seed(seed);
     }
     assert!(only.is_some() || replies > seeds, "the run made hardly any replies: {replies}");
+}
+
+/// One seed of the comment fuzz with 2 and 3 people; the replies it ended with.
+fn comment_seed(seed: u64) -> u64 {
+    let mut replies = 0;
+    for sites in 2..=3 {
+        let ss = run_with(seed, sites, 40, random_comment_command, true);
+        replies += ss[0].doc.comments.values().filter(|c| c.parent.is_some()).count() as u64;
+        for (i, s) in ss.iter().enumerate().skip(1) {
+            assert_eq!(s.doc.comments, ss[0].doc.comments, "seed {seed} sites {sites} site {i}: comments differ");
+            assert_eq!(comments(s), comments(&ss[0]), "seed {seed} sites {sites} site {i}: comment texts differ");
+        }
+    }
+    replies
+}
+
+/// Known failure (fix pending): a comment deleted while someone else re-creates it (undo/redo of
+/// a delete) leaves text in a part whose register is gone; a later edit to that part fails with
+/// "delta가 문서 길이 0보다 길다". It is the same with or without the reply carry of the undo.
+#[test]
+#[ignore = "알려진 실패: 동시 삭제·재생성 뒤 레지스터 없는 part에 글이 남는다(comments-016.md word 절 버그 2)"]
+fn comment_seed_484_converges() {
+    comment_seed(484);
 }
