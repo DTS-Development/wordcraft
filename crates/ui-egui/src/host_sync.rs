@@ -20,6 +20,8 @@ struct Reset {
     floor: Option<u64>,
     /// `meta.ids` of the snapshot: the ids the tables, rows and columns had when it was saved.
     ids: Option<Vec<u64>>,
+    /// The snapshot's whole `meta`: also the part ids and comment values to put back on the read document.
+    meta: Value,
 }
 
 #[derive(Default)]
@@ -153,7 +155,8 @@ impl WordApp {
                     self.host_sync.resyncing = false;
                 }
                 let ids = m.pointer("/meta/ids").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect::<Vec<_>>());
-                let reset = Reset { rev, floor, ids };
+                let meta = m.get("meta").cloned().unwrap_or(Value::Null);
+                let reset = Reset { rev, floor, ids, meta };
                 if is_reset {
                     if self.session.sync_old.is_some() {
                         // The reload already replaced the document.
@@ -310,7 +313,9 @@ impl WordApp {
     /// The document is the one at saved revision `rev`: start syncing it, or carry the earlier
     /// sync state (unconfirmed edits) over onto it.
     fn start_or_reset_sync(&mut self, r: Reset) {
-        let Reset { rev, floor, ids } = r;
+        let Reset { rev, floor, ids, meta } = r;
+        // The read file renumbered its parts: put the room's ids back before the state is built from it.
+        self.session.restore_snapshot_meta(&meta);
         let result = match self.session.sync_old.take() {
             Some(old) => self
                 .session
@@ -460,7 +465,9 @@ impl WordApp {
             let opts = wordcraft_engine::cmd::file::export_options(&self.session, &json!({}));
             let bytes = wordcraft_engine::io::save_bytes_with(&name, &doc, password, &opts)?;
             // `rev`: the confirmed revision these bytes hold (made in one go, so no change slips in between).
-            Ok((name, bytes, json!({ "ids": ids }), sync.rev()))
+            let mut meta = wordcraft_collab::part_ids::snapshot_meta(&doc);
+            meta["ids"] = json!(ids);
+            Ok((name, bytes, meta, sync.rev()))
         })();
         Some(made)
     }
@@ -974,6 +981,39 @@ mod tests {
         assert!(a.session.dirty, "a snapshot for the server leaves the unsaved changes");
         a.sync_save(false).expect("syncing").expect("a save");
         assert!(!a.session.dirty, "the user's save counts the document as saved");
+    }
+
+    /// The host's snapshot path (save, store with `meta`, a later joiner opens it and starts syncing): the joiner's
+    /// parts get the room's ids back, so the room's later edits to a header land on it. An older `meta` with only
+    /// `ids` starts syncing as before.
+    #[test]
+    fn a_joiner_from_the_stored_snapshot_gets_the_rooms_part_ids() {
+        let mut a = joined();
+        a.run("insert.header", json!({"text": "head"})).unwrap();
+        a.run("insert.closeHeader", json!({})).unwrap();
+        a.pump_sync();
+        let sent = changed(&mut a).pop().expect("the header goes out");
+        a.host_sync.inbox.push_back(entry(1, &sent, true));
+        a.pump_sync();
+        let (name, bytes, meta, rev) = a.sync_snapshot().unwrap().unwrap();
+        assert_eq!(rev, 1);
+        let open = |meta: Value| {
+            let doc = wordcraft_engine::io::open_bytes(&name, &bytes).expect("opens");
+            let mut b = WordApp::new(wordcraft_engine::Session::new(doc), crate::Services::default());
+            b.host_opened = true;
+            b.host_sync.inbox.push_back(json!({ "type": "open", "sync": true }));
+            b.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-sync-state", "rev": rev, "reset": false, "floor": rev, "meta": meta }));
+            b.pump_sync();
+            b
+        };
+        let keys = |x: &WordApp| x.session.doc.parts.keys().copied().collect::<Vec<_>>();
+        let b = open(meta.clone());
+        assert!(b.session.sync.is_some());
+        assert_eq!(keys(&b), keys(&a), "the joiner's part ids are the room's");
+        let state = |x: &WordApp| x.session.sync.as_ref().unwrap().confirmed_state().reg.0.clone();
+        assert_eq!(state(&b), state(&a));
+        let older = open(json!({ "ids": meta["ids"] }));
+        assert!(older.session.sync.is_some(), "an older meta still starts syncing");
     }
 
     /// `local`: the document as shown, my unconfirmed edit in, and nothing marked saved. Asking

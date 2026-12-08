@@ -1186,6 +1186,19 @@ impl Session {
         Ok(())
     }
 
+    /// A document just read from a stored snapshot gets back the part ids (headers, footers, notes,
+    /// text boxes, comment texts) and comment values the room has, from the snapshot's `meta`
+    /// ([`wordcraft_collab::part_ids`]); call it before syncing starts. An older `meta` without them
+    /// leaves the document as read.
+    pub fn restore_snapshot_meta(&mut self, meta: &serde_json::Value) {
+        if wordcraft_collab::part_ids::restore(&mut self.doc, meta) {
+            self.sel = Selection::caret(self.doc.start_of(StoryRef::Body));
+            self.new_header_parts.clear();
+            self.touch();
+            self.relayout();
+        }
+    }
+
     /// [`Self::enable_sync`] for a document the host reopened from a snapshot, with the ids the
     /// snapshot's tables had ([`wordcraft_collab::id_table`]).
     pub fn enable_sync_with_ids(&mut self, rev: u64, last_seq: u64, ids: &[u64]) -> Result<(), String> {

@@ -2,6 +2,7 @@
 //! tables, Undo/Redo), a server in the middle orders and delays the ops, and every document ends up equal.
 
 mod comments;
+mod snapshot;
 
 use std::collections::VecDeque;
 

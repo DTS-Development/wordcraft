@@ -20,7 +20,7 @@ fn exchange(a: &mut Session, b: &mut Session, first: usize, rev: &mut u64) {
 }
 
 /// Each comment: (text, parent's text, resolved), sorted.
-fn comments(s: &Session) -> Vec<(String, Option<String>, bool)> {
+pub(super) fn comments(s: &Session) -> Vec<(String, Option<String>, bool)> {
     let text = |id: u32| s.doc.comments.get(&id).map(|c| s.doc.plain_text(wordcraft_doc::StoryRef::Part(c.part)).trim().to_string());
     let mut v: Vec<_> = s.doc.comments.iter().map(|(id, c)| (text(*id).unwrap_or_default(), c.parent.and_then(text), c.resolved)).collect();
     v.sort();
