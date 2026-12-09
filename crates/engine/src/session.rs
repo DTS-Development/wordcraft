@@ -1217,16 +1217,28 @@ impl Session {
             let mut meta = wordcraft_collab::part_ids::snapshot_meta(&doc);
             // What one who joins holds is what these bytes read back as (a file drops what it does not reference: a
             // part nothing points at, a hidden reply's text): the ids and the hidden state are found against that.
-            let (mut back, _) = crate::io::open_bytes_with(name, &bytes, password)?;
-            if !wordcraft_collab::part_ids::restore(&mut back, &meta) && meta.get("parts").is_some() {
-                log::warn!("sync snapshot: the saved file's parts do not match the meta's part ids");
-            }
-            let ids = wordcraft_collab::id_table(live, &back)?;
-            let visible = wordcraft_collab::state_with_ids(&back, &ids)?;
+            // Should reading them back fail, the snapshot is still made, with the ids found on the document saved
+            // and no hidden state (as before).
+            let read_back = (|| {
+                let (mut back, _) = crate::io::open_bytes_with(name, &bytes, password)?;
+                if !wordcraft_collab::part_ids::restore(&mut back, &meta) && meta.get("parts").is_some() {
+                    log::warn!("sync snapshot: the saved file's parts do not match the meta's part ids");
+                }
+                let ids = wordcraft_collab::id_table(live, &back)?;
+                let visible = wordcraft_collab::state_with_ids(&back, &ids)?;
+                Ok::<_, String>((ids, visible))
+            })();
+            let (ids, visible) = match read_back {
+                Ok((ids, visible)) => (ids, Some(visible)),
+                Err(e) => {
+                    log::warn!("sync snapshot: the saved file could not be read back, no hidden state carried: {e}");
+                    (wordcraft_collab::id_table(live, &doc)?, None)
+                }
+            };
             meta["ids"] = serde_json::json!(ids);
-            // Too large for the meta, the hidden state is left out as before.
+            // A patch that does not give the confirmed state, or too large for the meta: left out, with a warning.
             let mut skipped = Vec::new();
-            if let Some(hidden) = wordcraft_collab::hidden::hidden_meta(live, &visible, &mut skipped)
+            if let Some(hidden) = visible.and_then(|v| wordcraft_collab::hidden::hidden_meta(live, &v, &mut skipped))
                 && !wordcraft_collab::hidden::attach(&mut meta, hidden, wordcraft_collab::hidden::META_LIMIT)
             {
                 log::warn!("sync snapshot: hidden state left out of the meta (over the size limit)");

@@ -24,6 +24,8 @@ use crate::state::{WordDoc, WordOp};
 const MAX_KEYS: usize = 100_000;
 /// 레지스터 키 길이 한도.
 const MAX_KEY_LEN: usize = 256;
+/// patch 형식 번호. 이 번호가 아닌 `hidden`(게시되지 않은 옛 "없는 키만" 형식 등)은 적용하지 않는다.
+const VERSION: u64 = 2;
 
 /// 앞의 0, 부호, 공백이 없는 십진수만(같은 번호를 다른 키로 쓰지 못하게).
 fn number(n: &str) -> Option<u64> {
@@ -92,7 +94,7 @@ pub fn hidden_meta(confirmed: &WordDoc, visible: &WordDoc, skipped: &mut Vec<Str
         return None;
     }
     let n = text.len() + reg.len();
-    let hidden = json!({ "n": n, "text": text, "reg": reg });
+    let hidden = json!({ "v": VERSION, "n": n, "text": text, "reg": reg });
     // 실을 patch가 실제로 확정 state를 만드는지 본다(싣지 못한 키만 다를 수 있다).
     let mut check = visible.clone();
     let wrong: Vec<String> = match overlay(&mut check, &hidden) {
@@ -127,6 +129,9 @@ pub fn attach(meta: &mut Value, hidden: Value, limit: usize) -> bool {
 pub fn overlay(st: &mut WordDoc, hidden: &Value) -> Result<usize, String> {
     let empty = Map::new();
     let obj = hidden.as_object().ok_or("hidden이 객체가 아니다")?;
+    if obj.get("v").and_then(Value::as_u64) != Some(VERSION) {
+        return Err(format!("hidden 형식 번호가 {VERSION}이 아니다(옛 형식은 무시한다)"));
+    }
     let text = match obj.get("text") {
         None => &empty,
         Some(v) => v.as_object().ok_or("hidden.text가 객체가 아니다")?,
@@ -252,7 +257,13 @@ mod tests {
                 h["text"][k] = v.clone();
             })
         };
-        let mut bad: Vec<Value> = vec![json!("x"), json!({ "text": {}, "reg": {} })];
+        let mut bad: Vec<Value> = vec![json!("x"), json!({ "v": 2, "text": {}, "reg": {} })];
+        bad.push(edit(&|h| {
+            h.as_object_mut().unwrap().remove("v");
+        }));
+        bad.push(edit(&|h| h["v"] = json!(1)));
+        // The unpublished format before the patch (keys missing from the shown state, and `open`).
+        bad.push(json!({ "n": 1, "text": { "part:9": { "ops": [{ "insert": "r" }] } }, "reg": {}, "open": [] }));
         bad.push(edit(&|h| h["n"] = json!(2)));
         for k in ["part:09", "part:-1", "part:4294967296", "sty:x", "cell:1", "cell:01.2", "7.3"] {
             bad.push(with(k, json!({ "ops": [{ "insert": "x" }] })));
