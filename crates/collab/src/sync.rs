@@ -342,17 +342,26 @@ impl WordSync {
     pub fn reset_with(&mut self, new_doc: &mut Document, rev: u64, table: Option<&[u64]>, hidden: Option<&serde_json::Value>) -> Result<(usize, Option<String>), SyncError> {
         let old_confirmed = std::mem::take(&mut self.confirmed);
         let pending = self.client.reset(rev);
-        let mut old_doc = Document::default();
-        sync_document(&old_confirmed, &mut old_doc).map_err(|e| SyncError::Diverged(e.to_string()))?;
-        let theirs = diff_docs(&old_confirmed, &old_doc, new_doc, &mut crate::state::Counter(1 << 45)).map_err(SyncError::Diverged)?;
         // id 표가 있으면 새 문서의 표·행·열이 지금 쓰는 id를 그대로 갖는다: 모든 미확정 편집을 다시 얹을 수 있다.
-        let st = match table {
+        let mut st = match table {
             Some(t) => state_with_ids(new_doc, t),
             None => state_of(new_doc),
         }
         .map_err(SyncError::Diverged)?;
-        let mut st = st;
-        let refused = hidden.and_then(|h| lay_hidden(&mut st, h).err());
+        // 저장본이 담지 못한 state(patch)를 먼저 덮고 새 문서도 그 state로 맞춘다. 미확정 편집은 덮은 뒤의 문서를
+        // 기준으로 변환해야 제자리에 들어간다(저장본만 기준으로 하면, 파일이 뺐다가 patch가 되살린 글에 대한 내
+        // 편집이 그 사이에서 사라지거나 어긋난다).
+        let refused = match hidden.map(|h| lay_hidden(&mut st, h, new_doc)) {
+            Some(Ok((_, projected))) => {
+                *new_doc = projected;
+                None
+            }
+            Some(Err(e)) => Some(e),
+            None => None,
+        };
+        let mut old_doc = Document::default();
+        sync_document(&old_confirmed, &mut old_doc).map_err(|e| SyncError::Diverged(e.to_string()))?;
+        let theirs = diff_docs(&old_confirmed, &old_doc, new_doc, &mut crate::state::Counter(1 << 45)).map_err(SyncError::Diverged)?;
         self.confirmed = st.clone();
         self.local = st;
         let text = |ops: &[WordOp]| -> Vec<WordOp> {
@@ -384,9 +393,7 @@ impl WordSync {
             return Err("미확정 편집이 있다".into());
         }
         let mut st = self.confirmed.clone();
-        let n = lay_hidden(&mut st, hidden)?;
-        let mut next = doc.clone();
-        sync_document(&st, &mut next).map_err(|e| format!("hidden을 덮은 state를 문서에 맞추지 못했다: {e}"))?;
+        let (n, next) = lay_hidden(&mut st, hidden, doc)?;
         *doc = next;
         self.confirmed = st.clone();
         self.local = st;
@@ -394,13 +401,15 @@ impl WordSync {
     }
 }
 
-/// `hidden`을 `st`에 덮고, 덮은 state가 문서로 만들어지는지 빈 문서에 투영해 본다. 안 되면 `st`는 그대로다.
-fn lay_hidden(st: &mut WordDoc, hidden: &serde_json::Value) -> Result<usize, String> {
+/// `hidden`을 `st`에 덮고, 덮은 state가 문서로 만들어지는지 `doc` 사본에 투영해 본다(투영은 대상 문서의 값도
+/// 읽으니 실제 문서에). 안 되면 `st`는 그대로다. 덮은 키 수와 투영한 문서를 돌려준다.
+fn lay_hidden(st: &mut WordDoc, hidden: &serde_json::Value, doc: &Document) -> Result<(usize, Document), String> {
     let mut next = st.clone();
     let n = crate::hidden::overlay(&mut next, hidden)?;
-    sync_document(&next, &mut Document::default()).map_err(|e| format!("hidden을 덮은 state가 문서가 되지 않는다: {e}"))?;
+    let mut projected = doc.clone();
+    sync_document(&next, &mut projected).map_err(|e| format!("hidden을 덮은 state가 문서가 되지 않는다: {e}"))?;
     *st = next;
-    Ok(n)
+    Ok((n, projected))
 }
 
 /// 내 되돌리기(또는 다시 하기) 목록을 남의 변경에 맞춘다. `stack`은 오래된 것부터 최신까지 각 단계의 되돌림 op이고,

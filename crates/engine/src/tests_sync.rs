@@ -119,8 +119,10 @@ fn reopen(s: &mut Session, rev: u64, reset: bool, hidden: bool) {
         s.set_document(doc);
         s.restore_snapshot_meta(&meta);
         let old = s.sync_old.take().unwrap();
-        let (_, refused) = s.sync_reset_with(old, rev, Some(&ids), hidden).unwrap();
+        let (lost, refused) = s.sync_reset_with(old, rev, Some(&ids), hidden).unwrap();
         assert_eq!(refused, None);
+        // With the id table every edit not confirmed yet is laid on again.
+        assert_eq!(lost, 0, "unconfirmed edits lost in the reload");
     } else {
         let lease = s.sync.take().unwrap().ids;
         *s = Session::new(doc);
@@ -177,7 +179,13 @@ fn run_with(seed: u64, sites: usize, steps: usize, command: fn(&mut Rng, &mut Se
                     if std::env::var("DBG").is_ok() {
                         eprintln!("  reopen at rev {rev} (reset {reset})");
                     }
+                    // A reload now and then with an edit of mine not sent yet: it is carried over the reload (over
+                    // what the file changed and the hidden state put back) and sent after.
+                    if reset && r.below(2) == 0 {
+                        command(&mut r, &mut ss[c]);
+                    }
                     let before = ss[c].sync.as_ref().unwrap().confirmed_state().clone();
+                    let local_before = ss[c].sync.as_ref().unwrap().local_state().clone();
                     reopen(&mut ss[c], rev, reset, true);
                     // 저장본과 숨은 state로 다시 만든 확정 state는 닫기 전과 같다(다르면 여기서 바로 드러난다).
                     let after = ss[c].sync.as_ref().unwrap().confirmed_state();
@@ -185,6 +193,12 @@ fn run_with(seed: u64, sites: usize, steps: usize, command: fn(&mut Rng, &mut Se
                     let texts = |st: &wordcraft_collab::WordDoc| st.text.0.iter().filter(|(_, d)| !d.is_empty()).map(|(k, d)| (k.clone(), d.clone())).collect::<Vec<_>>();
                     assert_eq!(texts(after), texts(&before), "seed {seed} site {c}: text after reopening");
                     assert_eq!(after.reg, before.reg, "seed {seed} site {c}: registers after reopening");
+                    // The id table gives tables, rows and columns back in the same order.
+                    assert_eq!(after.seqs, before.seqs, "seed {seed} site {c}: sequences after reopening");
+                    // My edits not confirmed yet are where I made them: the state with them is as before too.
+                    let local = ss[c].sync.as_ref().unwrap().local_state();
+                    assert_eq!(texts(local), texts(&local_before), "seed {seed} site {c}: my edits after reopening");
+                    assert_eq!(local.reg, local_before.reg, "seed {seed} site {c}: my registers after reopening");
                     ss[c].sync.as_mut().unwrap().welcome_floor(0);
                     for e in &entries[..rev as usize] {
                         ss[c].sync_receive(&Entry { own: false, ..e.clone() }).unwrap_or_else(|x| panic!("seed {seed}: replay {x}"));

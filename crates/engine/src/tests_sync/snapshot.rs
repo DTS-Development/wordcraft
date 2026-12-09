@@ -168,3 +168,28 @@ fn a_016_page_reads_a_015_log_and_meta() {
     assert_eq!(super::comments::comments(&c), super::comments::comments(&a));
     assert_eq!(c.doc.body, a.doc.body);
 }
+
+/// A reload with an edit of mine not confirmed yet, from a snapshot whose hidden state changes the body ahead of
+/// that edit (as a hidden comment's anchor the file left out does): the edit lands where I made it, after the
+/// text the hidden state puts back, not one place early.
+#[test]
+fn an_unconfirmed_edit_lands_in_place_over_the_hidden_state() {
+    let init = start();
+    let mut s = site(&init, 1);
+    s.run("caret.docEnd", &json!({})).unwrap();
+    s.run("text.insert", &json!({"text": "X"})).unwrap();
+    assert!(s.sync.as_ref().unwrap().has_pending());
+    let (bytes, meta) = stored(&s);
+    let ids: Vec<u64> = serde_json::from_value(meta["ids"].clone()).unwrap();
+    // What the file left out, ahead of the edit: one character at the start of the body.
+    let hidden = json!({"v": 2, "n": 1, "text": {"body": {"ops": [{"insert": "Q"}]}}, "reg": {}});
+    s.set_document(crate::io::open_bytes("room.docx", &bytes).unwrap());
+    s.restore_snapshot_meta(&meta);
+    let old = s.sync_old.take().unwrap();
+    let (lost, refused) = s.sync_reset_with(old, 0, Some(&ids), Some(&hidden)).unwrap();
+    assert_eq!((lost, refused), (0, None));
+    let text = s.doc.plain_text(wordcraft_doc::StoryRef::Body);
+    assert!(text.starts_with("Qfirst paragraph"), "{text:?}");
+    assert!(!text.contains("paragraphX"), "the edit is not one place early: {text:?}");
+    assert!(text.trim_end().ends_with('X'), "{text:?}");
+}
