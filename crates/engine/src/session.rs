@@ -1203,6 +1203,42 @@ impl Session {
         }
     }
 
+    /// The document as the server has confirmed it, saved as `name` (the host keeps it as the snapshot), with the
+    /// `meta` the host stores beside it: the part ids, the table ids and the hidden state (`hidden`). `None` when
+    /// not syncing. Unconfirmed edits stay out of the file.
+    pub fn sync_snapshot(&self, name: &str, opts: &crate::io::ExportOptions) -> Option<Result<(Vec<u8>, Value), String>> {
+        let sync = self.sync.as_ref()?;
+        let live = sync.confirmed_state();
+        let made = (|| {
+            let mut doc = self.doc.clone();
+            wordcraft_collab::sync_document(live, &mut doc).map_err(|e| e.to_string())?;
+            let password = self.password.as_ref().map(crate::io::Password::as_str);
+            let bytes = crate::io::save_bytes_with(name, &doc, password, opts)?;
+            let mut meta = wordcraft_collab::part_ids::snapshot_meta(&doc);
+            // What one who joins holds is what these bytes read back as (a file drops what it does not reference: a
+            // part nothing points at, a hidden reply's text): the ids and the hidden state are found against that.
+            let (mut back, _) = crate::io::open_bytes_with(name, &bytes, password)?;
+            if !wordcraft_collab::part_ids::restore(&mut back, &meta) && meta.get("parts").is_some() {
+                log::warn!("sync snapshot: the saved file's parts do not match the meta's part ids");
+            }
+            let ids = wordcraft_collab::id_table(live, &back)?;
+            let visible = wordcraft_collab::state_with_ids(&back, &ids)?;
+            meta["ids"] = serde_json::json!(ids);
+            // Too large for the meta, the hidden state is left out as before.
+            let mut skipped = Vec::new();
+            if let Some(hidden) = wordcraft_collab::hidden::hidden_meta(live, &visible, &mut skipped)
+                && !wordcraft_collab::hidden::attach(&mut meta, hidden, wordcraft_collab::hidden::META_LIMIT)
+            {
+                log::warn!("sync snapshot: hidden state left out of the meta (over the size limit)");
+            }
+            if !skipped.is_empty() {
+                log::warn!("sync snapshot: {} hidden key(s) not carried: {:?}", skipped.len(), &skipped[..skipped.len().min(5)]);
+            }
+            Ok((bytes, meta))
+        })();
+        Some(made)
+    }
+
     /// [`Self::enable_sync`] for a document the host reopened from a snapshot, with the ids the
     /// snapshot's tables had ([`wordcraft_collab::id_table`]).
     pub fn enable_sync_with_ids(&mut self, rev: u64, last_seq: u64, ids: &[u64]) -> Result<(), String> {
@@ -1213,8 +1249,15 @@ impl Session {
     }
 
     /// The snapshot's hidden state (`meta.hidden`) laid on the sync just started from it.
+    /// The document is brought to the state laid on; the selection is kept inside it.
     pub fn add_sync_hidden(&mut self, hidden: &serde_json::Value) -> Result<usize, String> {
-        self.sync.as_mut().ok_or("not syncing")?.add_hidden(hidden)
+        let sync = self.sync.as_mut().ok_or("not syncing")?;
+        let n = sync.add_hidden(&mut self.doc, hidden)?;
+        sync.attach(&mut self.doc);
+        self.rev = self.rev.wrapping_add(1);
+        self.clamp_selection();
+        self.relayout();
+        Ok(n)
     }
 
     /// A change the server confirmed arrives (mine or someone else's). Others' edits land in the

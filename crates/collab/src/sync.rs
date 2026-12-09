@@ -352,7 +352,7 @@ impl WordSync {
         }
         .map_err(SyncError::Diverged)?;
         let mut st = st;
-        let refused = hidden.and_then(|h| crate::hidden::overlay(&mut st, h).err());
+        let refused = hidden.and_then(|h| lay_hidden(&mut st, h).err());
         self.confirmed = st.clone();
         self.local = st;
         let text = |ops: &[WordOp]| -> Vec<WordOp> {
@@ -377,15 +377,30 @@ impl WordSync {
         Ok((lost, refused))
     }
 
-    /// 방금 연(미확정 편집이 없는) 동기화에 저장본 meta의 `hidden`을 덮는다([`crate::hidden::overlay`]).
-    pub fn add_hidden(&mut self, hidden: &serde_json::Value) -> Result<usize, String> {
+    /// 방금 연(미확정 편집이 없는) 동기화에 저장본 meta의 `hidden`을 덮고([`crate::hidden::overlay`]) `doc`을 덮은
+    /// state에 맞춘다. 덮지 못하면 state도 `doc`도 그대로다.
+    pub fn add_hidden(&mut self, doc: &mut Document, hidden: &serde_json::Value) -> Result<usize, String> {
         if self.has_pending() {
             return Err("미확정 편집이 있다".into());
         }
-        let n = crate::hidden::overlay(&mut self.confirmed, hidden)?;
-        self.local = self.confirmed.clone();
+        let mut st = self.confirmed.clone();
+        let n = lay_hidden(&mut st, hidden)?;
+        let mut next = doc.clone();
+        sync_document(&st, &mut next).map_err(|e| format!("hidden을 덮은 state를 문서에 맞추지 못했다: {e}"))?;
+        *doc = next;
+        self.confirmed = st.clone();
+        self.local = st;
         Ok(n)
     }
+}
+
+/// `hidden`을 `st`에 덮고, 덮은 state가 문서로 만들어지는지 빈 문서에 투영해 본다. 안 되면 `st`는 그대로다.
+fn lay_hidden(st: &mut WordDoc, hidden: &serde_json::Value) -> Result<usize, String> {
+    let mut next = st.clone();
+    let n = crate::hidden::overlay(&mut next, hidden)?;
+    sync_document(&next, &mut Document::default()).map_err(|e| format!("hidden을 덮은 state가 문서가 되지 않는다: {e}"))?;
+    *st = next;
+    Ok(n)
 }
 
 /// 내 되돌리기(또는 다시 하기) 목록을 남의 변경에 맞춘다. `stack`은 오래된 것부터 최신까지 각 단계의 되돌림 op이고,

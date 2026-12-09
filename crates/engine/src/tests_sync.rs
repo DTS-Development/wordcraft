@@ -101,43 +101,36 @@ fn exchange_all(ss: &mut [&mut Session], rev: &mut u64) {
     }
 }
 
-/// The saved file of `s`'s document (what the host keeps as the snapshot).
-fn snapshot(s: &Session) -> Document {
-    wordcraft_docx::read(&wordcraft_docx::write(&s.doc).unwrap()).unwrap()
+/// What the host stores for the room ([`Session::sync_snapshot`]): the confirmed document's bytes and `meta`.
+fn stored(s: &Session) -> (Vec<u8>, Value) {
+    let opts = crate::cmd::file::export_options(s, &json!({}));
+    s.sync_snapshot("room.docx", &opts).unwrap().unwrap()
 }
 
-/// `s`'s confirmed state as a document: what a snapshot holds, without the file's own renumbering
-/// (reading a docx gives parts new ids).
-fn confirmed(s: &Session) -> Document {
-    let mut d = s.doc.clone();
-    sync_document(s.sync.as_ref().unwrap().confirmed_state(), &mut d).unwrap();
-    d
-}
-
-/// `s` reopened from the snapshot `doc` at `rev`, as a late joiner (`reset` false, its id lease kept)
-/// or as the host's reload of the same session (`reset` true).
-/// `hidden`: the snapshot's hidden state (`meta.hidden`), laid on as the host does.
-fn reopen(s: &mut Session, doc: Document, rev: u64, reset: bool, hidden: Option<&Value>) {
+/// `s` reopened at `rev` from the snapshot the host stores for it (its bytes and `meta`), as a late joiner
+/// (`reset` false, its id lease kept) or as the host's reload of the same session (`reset` true), started the way
+/// the host starts it. `hidden` false leaves the snapshot's hidden state (`meta.hidden`) out, as an older meta.
+fn reopen(s: &mut Session, rev: u64, reset: bool, hidden: bool) {
+    let (bytes, meta) = stored(s);
+    let doc = crate::io::open_bytes("room.docx", &bytes).unwrap();
+    let ids: Vec<u64> = serde_json::from_value(meta["ids"].clone()).unwrap();
+    let hidden = meta.get("hidden").filter(|_| hidden);
     if reset {
         s.set_document(doc);
+        s.restore_snapshot_meta(&meta);
         let old = s.sync_old.take().unwrap();
-        let (_, refused) = s.sync_reset_with(old, rev, None, hidden).unwrap();
+        let (_, refused) = s.sync_reset_with(old, rev, Some(&ids), hidden).unwrap();
         assert_eq!(refused, None);
     } else {
-        let ids = s.sync.take().unwrap().ids;
+        let lease = s.sync.take().unwrap().ids;
         *s = Session::new(doc);
-        s.enable_sync(rev, 0).unwrap();
+        s.restore_snapshot_meta(&meta);
+        s.enable_sync_with_ids(rev, 0, &ids).unwrap();
         if let Some(h) = hidden {
             s.add_sync_hidden(h).unwrap();
         }
-        s.sync.as_mut().unwrap().ids = ids;
+        s.sync.as_mut().unwrap().ids = lease;
     }
-}
-
-/// The hidden state the host stores beside the snapshot `doc` of `s` (`meta.hidden`).
-fn hidden_of(s: &Session, doc: &Document) -> Option<Value> {
-    let visible = wordcraft_collab::state_of(doc).unwrap();
-    wordcraft_collab::hidden::hidden_meta(s.sync.as_ref().unwrap().confirmed_state(), &visible, &mut Vec::new())
 }
 
 /// The sites after `steps` random commands (`command`) passed on in a random order, all received.
@@ -180,14 +173,12 @@ fn run_with(seed: u64, sites: usize, steps: usize, command: fn(&mut Rng, &mut Se
                 let was = brief(&ss[c].doc);
                 if reopens && r.below(20) == 0 && !ss[c].sync.as_ref().unwrap().has_pending() {
                     let rev = ss[c].sync.as_ref().unwrap().rev();
-                    let doc = confirmed(&ss[c]);
                     let reset = r.below(2) == 0;
                     if std::env::var("DBG").is_ok() {
                         eprintln!("  reopen at rev {rev} (reset {reset})");
                     }
-                    let hidden = hidden_of(&ss[c], &doc);
                     let before = ss[c].sync.as_ref().unwrap().confirmed_state().clone();
-                    reopen(&mut ss[c], doc, rev, reset, hidden.as_ref());
+                    reopen(&mut ss[c], rev, reset, true);
                     // 저장본과 숨은 state로 다시 만든 확정 state는 닫기 전과 같다(다르면 여기서 바로 드러난다).
                     let after = ss[c].sync.as_ref().unwrap().confirmed_state();
                     // 빈 글은 없는 글과 같다.

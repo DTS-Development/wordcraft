@@ -153,8 +153,7 @@ fn a_reply_hidden_by_a_delete_comes_back_for_one_who_reopened_from_the_snapshot(
             b.run("review.deleteComment", &json!({"id": id})).unwrap();
             exchange(&mut a, &mut b, first, &mut rev);
             assert!(comments(&a).is_empty());
-            let doc = snapshot(&a);
-            reopen(&mut a, doc, rev, reset, None);
+            reopen(&mut a, rev, reset, false);
             b.run("edit.undo", &json!({})).unwrap();
             exchange_all(&mut [&mut a, &mut b], &mut rev);
             let what = format!("first {first} reset {reset}");
@@ -167,6 +166,45 @@ fn a_reply_hidden_by_a_delete_comes_back_for_one_who_reopened_from_the_snapshot(
             exchange_all(&mut [&mut a, &mut b], &mut rev);
             assert!(comments(&a).is_empty() && comments(&b).is_empty(), "{what}");
         }
+    }
+}
+
+/// Server order `rev + 1` for `from`'s next batch; everyone in `ss` receives it.
+fn post(ss: &mut [&mut Session], from: usize, rev: &mut u64) {
+    let x = ss[from].sync.as_mut().unwrap().next_send().expect("a batch to send");
+    *rev += 1;
+    for (i, s) in ss.iter_mut().enumerate() {
+        s.sync_receive(&Entry { rev: *rev, base: x.base, own: i == from, ops: x.ops.clone() }).unwrap();
+    }
+}
+
+/// a replies and, before hearing of b's delete, resolves the comment; the delete is ordered between the
+/// two. The reply is hidden (its comment is gone) when b reopens from the stored file; a's resolve then
+/// brings the comment back (the last write wins) with the reply. b, holding only the file and its meta,
+/// sees the reply's text too, and a's later edit to it lands the same on both.
+#[test]
+fn a_reply_shown_again_after_a_reopen_has_its_text() {
+    for reset in [false, true] {
+        let (mut a, mut b, id, mut rev) = with_thread();
+        let reply = a.run("review.reply", &json!({"id": id, "text": "ra"})).unwrap()["id"].as_u64().unwrap();
+        let x = a.sync.as_mut().unwrap().next_send().unwrap();
+        a.run("review.resolveComment", &json!({"id": id, "value": true})).unwrap();
+        b.run("review.deleteComment", &json!({"id": id})).unwrap();
+        post(&mut [&mut a, &mut b], 1, &mut rev);
+        rev += 1;
+        for (i, s) in [&mut a, &mut b].into_iter().enumerate() {
+            s.sync_receive(&Entry { rev, base: x.base, own: i == 0, ops: x.ops.clone() }).unwrap();
+        }
+        assert!(comments(&b).is_empty(), "reset {reset}: the reply is hidden");
+        reopen(&mut b, rev, reset, true);
+        post(&mut [&mut a, &mut b], 0, &mut rev);
+        let what = format!("reset {reset}");
+        assert!(comments(&a).iter().any(|c| c.0 == "ra"), "{what}: the reply is back: {:?}", comments(&a));
+        assert_eq!(comments(&b), comments(&a), "{what}");
+        a.run("review.editComment", &json!({"id": reply, "text": "ra2"})).unwrap();
+        exchange_all(&mut [&mut a, &mut b], &mut rev);
+        assert_eq!(comments(&b), comments(&a), "{what}");
+        assert!(comments(&b).iter().any(|c| c.0 == "ra2"), "{what}");
     }
 }
 

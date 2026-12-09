@@ -1,102 +1,116 @@
-//! 보이지 않는 state를 저장본과 함께 넘긴다.
+//! 저장본(docx)이 담지 못하는 state를 저장본과 함께 넘긴다.
 //!
-//! 저장본(docx)은 보이는 문서라서 state의 일부가 빠진다: 부모 메모가 지워져 숨긴 답글의 레지스터와 글, 누가
-//! 동시에 지워 레지스터 없이 남은 part 글. 이 값이 나중에 다른 길(남의 편집, 그 글을 기준으로 한 op)로 다시
-//! 쓰이면 저장본으로 들어온 참가자만 그 값을 몰라 갈라진다. 그래서 저장할 때 확정 state와 보이는 문서로 다시
-//! 만든 state의 차이를 meta에 싣고([`hidden_meta`]), 들어올 때 state에 덮는다([`overlay`]).
+//! 늦게 들어오는 참가자는 저장본 바이트를 읽어 state를 만든다. 그런데 파일은 동시 편집이 만든 state를 다 담지
+//! 못한다: 부모 메모가 지워져 숨긴 답글과 그 본문 앵커, 누가 동시에 지워 레지스터 없이 남은 part 글, 연결이
+//! 끊긴 머리글, 각주 안의 각주, 파일 왕복으로 달라지는 구역 값, part 번호를 되돌리지 못해 새로 매겨진 part.
+//! 이 값이 나중에 남의 편집으로 다시 쓰이면 저장본으로 들어온 참가자만 갈라진다.
 //!
-//! 싣는 것은 보이는 문서로 만든 state에 없는 키뿐이고, 키는 `part:<번호>`(글·레지스터)와 `cm:<번호>`(레지스터)
-//! 만이다. 또 동시 편집으로 단락 끝 표시 없이 끝난 글(본문·part·칸)은 보이는 문서가 끝에 단락 표시를 하나 더하므로,
-//! 그 키를 `open`에 적어 들어올 때 그 표시를 뺀다. 덮을 때는 키 형식·개수·값 모양과 한 part를 두 메모가 쓰지 않는지, 메모가 가리키는 part가 메모 part인지를 모두 검사하고, 하나라도 맞지 않으면
-//! 아무것도 덮지 않는다. 이미 있는 키는 덮지 않는다.
+//! 그래서 저장하는 쪽이 저장한 바이트를 다시 읽어 만든 state(늦은 참가자가 만들 것과 같다)에서 확정 state로 가는
+//! 차이(patch)를 meta에 싣고([`hidden_meta`]), 들어오는 쪽이 읽은 state에 그 차이를 적용한다([`overlay`]).
+//! 글은 읽은 글 -> 확정 글의 delta(없는 글은 빈 글 기준), 레지스터는 값 또는 `null`(지움)이다. 표 행·열 순서(seq)는
+//! 싣지 않는다(id 표가 맞춘다). 저장하는 쪽은 patch를 읽은 state에 적용해 확정 state가 되는지 확인한 뒤에만
+//! 싣는다. 받는 쪽은 키 형식·개수·delta 길이를 모두 검사한 뒤에만 적용하고, 하나라도 맞지 않으면 아무것도 바꾸지
+//! 않는다(덮은 state가 문서로 만들어지는지는 호출하는 쪽이 본다).
 
-use craft_collab_ot::text::{Delta, Insert, Op};
+use craft_collab_ot::core::Doc;
+use craft_collab_ot::reg::RegOp;
+use craft_collab_ot::text::{Delta, TextOp};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 
-use crate::state::WordDoc;
+use crate::state::{WordDoc, WordOp};
 
-/// 한 번에 덮을 수 있는 키 수(조작된 meta 방어).
+/// 한 번에 적용할 수 있는 키 수(조작된 meta 방어).
 const MAX_KEYS: usize = 100_000;
+/// 레지스터 키 길이 한도.
+const MAX_KEY_LEN: usize = 256;
 
-fn number(key: &str, prefix: &str) -> Option<u32> {
-    let n = key.strip_prefix(prefix)?;
-    // 앞의 0, 부호, 공백이 없는 십진수만(같은 번호를 다른 키로 쓰지 못하게).
+/// 앞의 0, 부호, 공백이 없는 십진수만(같은 번호를 다른 키로 쓰지 못하게).
+fn number(n: &str) -> Option<u64> {
     if n.is_empty() || (n.len() > 1 && n.starts_with('0')) || !n.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     n.parse().ok()
 }
 
-/// 단락 끝 표시를 뺄 수 있는 글 키: 본문, `part:<번호>`, 표 칸(`<행 id>.<열 id>`).
-fn open_key(k: &str) -> bool {
+/// 글 키: 본문, `part:<번호>`, 표 칸 `cell:<행 id>.<열 id>`.
+fn text_key(k: &str) -> bool {
     k == "body"
-        || number(k, "part:").is_some()
-        || k.split_once('.').is_some_and(|(r, c)| number(r, "").is_some() && number(c, "").is_some())
+        || k.strip_prefix("part:").and_then(number).is_some_and(|n| u32::try_from(n).is_ok())
+        || k.strip_prefix("cell:").and_then(|c| c.split_once('.')).is_some_and(|(r, c)| number(r).is_some() && number(c).is_some())
 }
 
-/// 속성 없는 단락 끝 표시(끝 표시 없는 글을 투영할 때 더해지는 것).
-fn bare_mark(op: &Op) -> bool {
-    matches!(op, Op::Insert { ins: Insert::Embed(v), attrs: None } if *v == json!({ "p": 1 }))
+/// `k`의 글(없으면 빈 글: 없는 글과 빈 글은 같게 본다).
+fn text_of<'a>(st: &'a WordDoc, k: &str, empty: &'a Delta) -> &'a Delta {
+    st.text.0.get(k).unwrap_or(empty)
 }
 
-/// `visible`이 `confirmed` 끝에 속성 없는 단락 끝 표시 하나를 더한 것인가.
-fn opened(confirmed: &Delta, visible: &Delta) -> bool {
-    match visible.ops().split_last() {
-        Some((last, rest)) => bare_mark(last) && Delta::from_ops(rest.to_vec()) == *confirmed,
-        None => false,
-    }
+/// 두 state에서 글이나 레지스터가 다른 키.
+fn differing(a: &WordDoc, b: &WordDoc) -> Vec<String> {
+    let empty = Delta::new();
+    let keys: BTreeSet<&String> = a.text.0.keys().chain(b.text.0.keys()).collect();
+    let mut out: Vec<String> = keys.into_iter().filter(|k| text_of(a, k, &empty) != text_of(b, k, &empty)).cloned().collect();
+    let regs: BTreeSet<&String> = a.reg.0.keys().chain(b.reg.0.keys()).collect();
+    out.extend(regs.into_iter().filter(|k| a.reg.0.get(*k) != b.reg.0.get(*k)).cloned());
+    out
 }
 
-/// `confirmed`(방의 확정 state)에 있고 `visible`(저장본 문서로 다시 만든 state)에 없는 `part:`·`cm:` 키.
-/// 그리고 단락 끝 표시 없이 끝나 보이는 문서에서 표시가 더해진 글 키(`open`).
-/// 없으면 `None`. 다른 키가 다르면 싣지 않고 그 키를 `skipped`에 적는다.
+/// `visible`(저장본 바이트를 다시 읽어 만든 state)에서 `confirmed`(방의 확정 state)로 가는 patch. 같으면 `None`.
+/// 싣지 못하는 차이(글 키 형식이 아닌 글, 긴 레지스터 키, 표 행·열 순서)는 `skipped`에 적는다. patch를
+/// `visible`에 적용해 보아 실은 키가 `confirmed`와 같아지지 않으면 싣지 않는다(그 까닭도 `skipped`에).
 pub fn hidden_meta(confirmed: &WordDoc, visible: &WordDoc, skipped: &mut Vec<String>) -> Option<Value> {
+    let empty = Delta::new();
     let mut text = Map::new();
-    let mut open = Vec::new();
-    for (k, d) in &confirmed.text.0 {
-        if d.is_empty() {
+    let keys: BTreeSet<&String> = confirmed.text.0.keys().chain(visible.text.0.keys()).collect();
+    for k in keys {
+        let (c, v) = (text_of(confirmed, k, &empty), text_of(visible, k, &empty));
+        if c == v {
             continue;
         }
-        if let Some(v) = visible.text.0.get(k).filter(|v| !v.is_empty()) {
-            if v != d {
-                if open_key(k) && opened(d, v) {
-                    open.push(Value::String(k.clone()));
-                } else {
-                    skipped.push(k.clone());
-                }
-            }
-            continue;
-        }
-        if number(k, "part:").is_some() {
-            text.insert(k.clone(), serde_json::to_value(d).ok()?);
+        if text_key(k) {
+            text.insert(k.clone(), serde_json::to_value(v.diff(c)).ok()?);
         } else {
             skipped.push(k.clone());
         }
     }
     let mut reg = Map::new();
-    for (k, v) in &confirmed.reg.0 {
-        if visible.reg.0.contains_key(k) {
+    let keys: BTreeSet<&String> = confirmed.reg.0.keys().chain(visible.reg.0.keys()).collect();
+    for k in keys {
+        let c = confirmed.reg.0.get(k);
+        if c == visible.reg.0.get(k) {
             continue;
         }
-        if number(k, "part:").is_some() || number(k, "cm:").is_some() {
-            reg.insert(k.clone(), v.clone());
+        if !k.is_empty() && k.len() <= MAX_KEY_LEN {
+            reg.insert(k.clone(), c.cloned().unwrap_or(Value::Null));
         } else {
             skipped.push(k.clone());
         }
     }
-    if text.is_empty() && reg.is_empty() && open.is_empty() {
+    let seqs: BTreeSet<&String> = confirmed.seqs.keys().chain(visible.seqs.keys()).collect();
+    skipped.extend(seqs.into_iter().filter(|k| confirmed.seq_ids(k) != visible.seq_ids(k)).map(|k| format!("seq {k}")));
+    if text.is_empty() && reg.is_empty() {
         return None;
     }
-    let n = text.len() + reg.len() + open.len();
-    Some(json!({ "n": n, "text": text, "reg": reg, "open": open }))
+    let n = text.len() + reg.len();
+    let hidden = json!({ "n": n, "text": text, "reg": reg });
+    // 실을 patch가 실제로 확정 state를 만드는지 본다(싣지 못한 키만 다를 수 있다).
+    let mut check = visible.clone();
+    let wrong: Vec<String> = match overlay(&mut check, &hidden) {
+        Ok(_) => differing(&check, confirmed).into_iter().filter(|k| !skipped.contains(k)).collect(),
+        Err(e) => vec![e],
+    };
+    if !wrong.is_empty() {
+        skipped.push(format!("patch not carried, it does not give the confirmed state: {:?}", &wrong[..wrong.len().min(5)]));
+        return None;
+    }
+    Some(hidden)
 }
 
 /// 저장본 meta 한도(호스트의 collab-meta 한도와 같다).
 pub const META_LIMIT: usize = 2 * 1024 * 1024;
 
-/// `meta`에 `hidden`을 싣는다. 실은 meta가 `limit` 바이트를 넘으면 싣지 않고 false(그 참가자는 지금처럼 숨은
-/// state 없이 들어온다).
+/// `meta`에 `hidden`을 싣는다. 실은 meta가 `limit` 바이트를 넘으면 싣지 않고 false(그 참가자는 숨은 state 없이
+/// 저장본대로 들어온다).
 pub fn attach(meta: &mut Value, hidden: Value, limit: usize) -> bool {
     meta["hidden"] = hidden;
     if serde_json::to_vec(meta).map_or(true, |b| b.len() > limit) {
@@ -108,8 +122,8 @@ pub fn attach(meta: &mut Value, hidden: Value, limit: usize) -> bool {
     true
 }
 
-/// `hidden`(meta의 `hidden`)을 `st`에 덮는다. 모두 검사한 뒤에만 덮고, 맞지 않으면 아무것도 바꾸지 않고 까닭을
-/// 돌려준다. 덮은 키 수를 돌려준다.
+/// `hidden`(meta의 `hidden`, [`hidden_meta`]의 patch)을 `st`에 적용한다. 모두 검사한 뒤에만 적용하고, 맞지 않으면
+/// 아무것도 바꾸지 않고 까닭을 돌려준다. 적용한 키 수를 돌려준다.
 pub fn overlay(st: &mut WordDoc, hidden: &Value) -> Result<usize, String> {
     let empty = Map::new();
     let obj = hidden.as_object().ok_or("hidden이 객체가 아니다")?;
@@ -121,85 +135,40 @@ pub fn overlay(st: &mut WordDoc, hidden: &Value) -> Result<usize, String> {
         None => &empty,
         Some(v) => v.as_object().ok_or("hidden.reg가 객체가 아니다")?,
     };
-    let open: &[Value] = match obj.get("open") {
-        None => &[],
-        Some(v) => v.as_array().ok_or("hidden.open이 배열이 아니다")?,
-    };
     let n = obj.get("n").and_then(Value::as_u64).ok_or("hidden.n이 없다")?;
-    let count = text.len() + reg.len() + open.len();
+    let count = text.len() + reg.len();
     if count > MAX_KEYS || n != count as u64 {
         return Err(format!("hidden 개수가 맞지 않는다({n} / {count})"));
     }
-    let mut texts = Vec::with_capacity(text.len());
+    let mut ops = Vec::with_capacity(count);
     for (k, v) in text {
-        number(k, "part:").ok_or_else(|| format!("hidden 글 키 형식: {k}"))?;
-        if st.text.0.get(k).is_some_and(|d| !d.is_empty()) {
-            return Err(format!("이미 있는 글을 덮으려 한다: {k}"));
+        if !text_key(k) {
+            return Err(format!("hidden 글 키 형식: {k}"));
         }
         let d: Delta = serde_json::from_value(v.clone()).map_err(|e| format!("hidden 글 {k}: {e}"))?;
-        // 문서 글은 삽입만으로 된 delta다.
-        if d.is_empty() || d.base_len() != 0 {
-            return Err(format!("hidden 글 {k}가 문서 글이 아니다"));
+        // 지금 글에 그대로 적용되는 delta여야 한다(길이 안, 글자·embed 경계에서만 자름).
+        if d.is_empty() {
+            return Err(format!("hidden 글 {k}가 비었다"));
         }
-        texts.push((k.clone(), d));
+        st.text.0.get(k).unwrap_or(&Delta::new()).check_on(&d).map_err(|e| format!("hidden 글 {k}가 지금 글에 맞지 않는다: {e}"))?;
+        ops.push(WordOp::Text(TextOp { key: k.clone(), delta: d }));
     }
-    let mut opens = BTreeSet::new();
-    for k in open {
-        let k = k.as_str().filter(|k| open_key(k)).ok_or_else(|| format!("hidden.open 키 형식: {k}"))?;
-        // 있는 글이고 속성 없는 단락 끝 표시로 끝나야 한다(그 표시만 뺀다). 같은 키를 두 번 빼지 않는다.
-        let ends = st.text.0.get(k).and_then(|d| d.ops().last()).is_some_and(bare_mark);
-        if !ends || text.contains_key(k) || !opens.insert(k.to_string()) {
-            return Err(format!("hidden.open {k}의 끝 표시를 뺄 수 없다"));
-        }
-    }
-    let mut used: BTreeSet<u64> = st
-        .reg
-        .0
-        .iter()
-        .filter(|(k, _)| k.starts_with("cm:"))
-        .filter_map(|(_, v)| v.get("part").and_then(Value::as_u64))
-        .collect();
     for (k, v) in reg {
-        if st.reg.0.contains_key(k) {
-            return Err(format!("이미 있는 레지스터를 덮으려 한다: {k}"));
-        }
-        let o = v.as_object().ok_or_else(|| format!("hidden 레지스터 {k}가 객체가 아니다"))?;
-        if number(k, "part:").is_some() {
-            o.get("kind").and_then(Value::as_str).ok_or_else(|| format!("hidden part {k}에 kind가 없다"))?;
-        } else if number(k, "cm:").is_some() {
-            let part = o.get("part").and_then(Value::as_u64).filter(|p| u32::try_from(*p).is_ok()).ok_or_else(|| format!("hidden 메모 {k}에 part가 없다"))?;
-            // 한 part를 두 메모가 쓰면 안 된다(이미 있는 메모나 다른 숨은 메모가 쓰는 part). part 레지스터 자체는
-            // 없어도(방에서 지워진 채 남은 메모) 있어도(숨은 답글의 part가 보이는 state에 남음) 된다.
-            if !used.insert(part) {
-                return Err(format!("hidden 메모 {k}의 part {part}를 다른 메모가 쓴다"));
-            }
-            // part 레지스터가 있으면 메모 part여야 한다(각주·머리글 part를 메모 글로 쓰지 못하게).
-            let pk = crate::ops::part_key(part as u32);
-            if let Some(pr) = reg.get(&pk).or_else(|| st.reg.0.get(&pk))
-                && pr.get("kind").and_then(Value::as_str) != Some("comment")
-            {
-                return Err(format!("hidden 메모 {k}의 part {part}가 메모 part가 아니다"));
-            }
-            match o.get("parent") {
-                None | Some(Value::Null) => {}
-                Some(p) if p.as_u64().is_some() => {}
-                Some(_) => return Err(format!("hidden 메모 {k}의 parent 형식")),
-            }
-        } else {
+        if k.is_empty() || k.len() > MAX_KEY_LEN {
             return Err(format!("hidden 레지스터 키 형식: {k}"));
         }
+        ops.push(WordOp::Reg(match v {
+            Value::Null => RegOp::del(k.clone()),
+            v => RegOp::set(k.clone(), v.clone()),
+        }));
     }
-    for k in opens {
-        if let Some(d) = st.text.0.get_mut(&k) {
-            let ops = d.ops();
-            *d = Delta::from_ops(ops[..ops.len() - 1].to_vec());
+    // 길이를 맞춰 두었으니 적용은 실패하지 않을 것이다. 그래도 실패하면 처음 상태로 돌린다.
+    let before = st.clone();
+    for op in &ops {
+        if let Err(e) = st.apply(op) {
+            *st = before;
+            return Err(format!("hidden을 적용하지 못했다: {e}"));
         }
-    }
-    for (k, d) in texts {
-        st.text.0.insert(k, d);
-    }
-    for (k, v) in reg {
-        st.reg.0.insert(k.clone(), v.clone());
     }
     Ok(count)
 }
@@ -211,114 +180,98 @@ mod tests {
     fn part() -> Value {
         json!({ "body": { "anchor": "top", "autoFit": false, "inset": null, "next": null, "vert": "horz" }, "kind": "comment" })
     }
-    fn reply(part: u32) -> Value {
-        json!({ "author": "A", "date": "", "initials": "A", "parent": 4, "part": part, "resolved": false })
+    fn mark() -> Value {
+        json!({ "p": 1 })
     }
-    fn good() -> Value {
-        json!({ "n": 3, "text": { "part:9": { "ops": [{ "insert": "r" }, { "insert": { "p": 1 } }] } }, "reg": { "part:9": part(), "cm:8": reply(9) } })
-    }
-    fn base() -> WordDoc {
+    /// The state read back from the file: one comment, a body, a cell, a header the room no longer has.
+    fn visible() -> WordDoc {
         let mut st = WordDoc::default();
         st.reg.0.insert("part:1".into(), part());
-        st.text.0.insert("part:1".into(), Delta::new().insert("c", None));
+        st.text.0.insert("part:1".into(), Delta::new().insert("c", None).insert_embed(mark(), None));
         st.reg.0.insert("cm:2".into(), json!({ "author": "A", "date": "", "initials": "A", "parent": null, "part": 1, "resolved": false }));
+        st.text.0.insert("body".into(), Delta::new().insert("ab", None).insert_embed(mark(), None));
+        st.text.0.insert("cell:7.3".into(), Delta::new().insert("x", None).insert_embed(mark(), None));
+        st.reg.0.insert("part:5".into(), json!({ "kind": "header" }));
+        st.text.0.insert("part:5".into(), Delta::new().insert("h", None).insert_embed(mark(), None));
+        st
+    }
+    /// The room's state: a hidden reply (register and text), the body with an anchor the file dropped, a cell
+    /// without its last mark, the header gone, a last-section value the file changed.
+    fn confirmed() -> WordDoc {
+        let mut st = visible();
+        st.reg.0.insert("part:9".into(), part());
+        st.text.0.insert("part:9".into(), Delta::new().insert("r", None).insert_embed(mark(), None));
+        st.reg.0.insert("cm:8".into(), json!({ "author": "A", "date": "", "initials": "A", "parent": 4, "part": 9, "resolved": false }));
+        let anchor = json!({ "obj": { "type": "commentStart", "id": 8 } });
+        st.text.0.insert("body".into(), Delta::new().insert("a", None).insert_embed(anchor, None).insert("b", None).insert_embed(mark(), None));
+        st.text.0.insert("cell:7.3".into(), Delta::new().insert("x", None));
+        st.reg.0.remove("part:5");
+        st.text.0.remove("part:5");
+        st.reg.0.insert("ls:pageW".into(), json!(500.0));
         st
     }
 
-    /// What the confirmed state has and the shown document's state does not: carried and laid back the same.
+    /// Whatever the file lost or changed is carried and laid back: the joiner's state is the room's.
     #[test]
     fn the_hidden_state_goes_out_and_comes_back() {
-        let visible = base();
-        let mut confirmed = base();
-        overlay(&mut confirmed, &good()).unwrap();
+        let (c, v) = (confirmed(), visible());
         let mut skipped = Vec::new();
-        let h = hidden_meta(&confirmed, &visible, &mut skipped).unwrap();
-        assert!(skipped.is_empty());
-        let mut joined = base();
-        assert_eq!(overlay(&mut joined, &h), Ok(3));
-        assert_eq!(joined, confirmed);
-        assert_eq!(hidden_meta(&visible, &visible, &mut skipped), None, "nothing hidden, nothing carried");
+        let h = hidden_meta(&c, &v, &mut skipped).unwrap();
+        assert!(skipped.is_empty(), "{skipped:?}");
+        let mut joined = v.clone();
+        assert_eq!(overlay(&mut joined, &h), Ok(8));
+        assert_eq!(differing(&joined, &c), Vec::<String>::new());
+        assert_eq!(h["reg"]["part:5"], Value::Null, "a key the room no longer has is taken away");
+        assert_eq!(hidden_meta(&v, &v, &mut skipped), None, "nothing differs, nothing carried");
     }
 
-    /// Text that lost its last paragraph mark to simultaneous editing gets one back in the shown document;
-    /// the key is carried in `open` and that mark comes off again, only that one.
+    /// A patch that would not give the confirmed state (here a sequence differs) carries only what it can, and a
+    /// key it cannot carry is reported.
     #[test]
-    fn an_unterminated_text_comes_back_unterminated() {
-        let mark = || json!({ "p": 1 });
-        let mut confirmed = base();
-        confirmed.text.0.insert("body".into(), Delta::new().insert("a", None).insert_embed(mark(), None).insert("b", None));
-        confirmed.text.0.insert("7.3".into(), Delta::new().insert("x", None));
-        let mut visible = confirmed.clone();
-        for k in ["body", "7.3"] {
-            let d = visible.text.0.get_mut(k).unwrap();
-            *d = d.clone().insert_embed(mark(), None);
-        }
+    fn what_cannot_be_carried_is_reported() {
+        let mut c = confirmed();
+        c.text.0.insert("note:1".into(), Delta::new().insert("n", None));
         let mut skipped = Vec::new();
-        let h = hidden_meta(&confirmed, &visible, &mut skipped).unwrap();
-        assert!(skipped.is_empty());
-        assert_eq!(h["open"], json!(["7.3", "body"]));
-        let mut joined = visible.clone();
-        assert_eq!(overlay(&mut joined, &h), Ok(2));
-        assert_eq!(joined, confirmed);
-
-        // A mark with properties is a real paragraph end: not taken for a lost one.
-        let mut styled = visible.clone();
-        let mut a = craft_collab_ot::text::Attrs::new();
-        a.insert("align".into(), json!("center"));
-        let d = Delta::new().insert("a", None).insert_embed(mark(), None).insert("b", None).insert_embed(mark(), Some(a));
-        styled.text.0.insert("body".into(), d);
-        let h = hidden_meta(&confirmed, &styled, &mut skipped).unwrap();
-        assert_eq!(h["open"], json!(["7.3"]));
-        assert_eq!(skipped, ["body"]);
+        let h = hidden_meta(&c, &visible(), &mut skipped).unwrap();
+        assert_eq!(skipped, ["note:1"]);
+        assert!(h["text"].get("note:1").is_none());
     }
 
-    /// A tampered or mismatched `hidden` is refused whole: nothing laid on, no panic, no shown part overwritten.
+    /// A tampered or mismatched `hidden` is refused whole: nothing laid on, no panic.
     #[test]
     fn a_wrong_hidden_is_refused_and_changes_nothing() {
-        let mut bad: Vec<Value> = Vec::new();
+        let good = hidden_meta(&confirmed(), &visible(), &mut Vec::new()).unwrap();
         let edit = |f: &dyn Fn(&mut Value)| {
-            let mut h = good();
+            let mut h = good.clone();
             f(&mut h);
             h
         };
-        bad.push(json!("x"));
-        bad.push(json!({ "text": {}, "reg": {} }));
+        let with = |k: &str, v: Value| {
+            edit(&|h| {
+                h["n"] = json!(9);
+                h["text"][k] = v.clone();
+            })
+        };
+        let mut bad: Vec<Value> = vec![json!("x"), json!({ "text": {}, "reg": {} })];
         bad.push(edit(&|h| h["n"] = json!(2)));
-        bad.push(edit(&|h| {
-            h["n"] = json!(4);
-            h["text"]["body"] = json!({ "ops": [{ "insert": "x" }] });
-        }));
-        bad.push(edit(&|h| {
-            h["n"] = json!(4);
-            h["text"]["part:09"] = json!({ "ops": [{ "insert": "x" }] });
-        }));
-        bad.push(edit(&|h| {
-            h["n"] = json!(4);
-            h["text"]["part:1"] = json!({ "ops": [{ "insert": "x" }] });
-        }));
-        bad.push(edit(&|h| {
-            h["n"] = json!(4);
-            h["reg"]["part:1"] = part();
-        }));
-        bad.push(edit(&|h| h["text"]["part:9"] = json!({ "ops": [{ "retain": 3 }, { "insert": "x" }] })));
-        bad.push(edit(&|h| h["text"]["part:9"] = json!("nope")));
-        bad.push(edit(&|h| h["reg"]["cm:8"] = reply(1)));
-        bad.push(edit(&|h| h["reg"]["cm:8"]["parent"] = json!("4")));
-        bad.push(edit(&|h| {
-            h["n"] = json!(4);
-            h["reg"]["sty:x"] = json!({});
-        }));
-        bad.push(edit(&|h| h["reg"]["part:9"] = json!({ "body": {} })));
-        bad.push(edit(&|h| h["text"] = json!([])));
-        bad.push(edit(&|h| h["reg"]["part:9"]["kind"] = json!("footnote")));
-        for open in [json!(["part:1"]), json!(["body"]), json!(["sty:x"]), json!([3]), json!("part:1")] {
-            bad.push(edit(&|h| {
-                h["n"] = json!(4);
-                h["open"] = open.clone();
-            }));
+        for k in ["part:09", "part:-1", "part:4294967296", "sty:x", "cell:1", "cell:01.2", "7.3"] {
+            bad.push(with(k, json!({ "ops": [{ "insert": "x" }] })));
         }
+        // Deltas that do not fit the text they would be laid on.
+        bad.push(edit(&|h| h["text"]["cell:7.3"] = json!({ "ops": [{ "retain": 5 }, { "delete": 1 }] })));
+        bad.push(with("part:1", json!({ "ops": [{ "retain": 9 }, { "insert": "x" }] })));
+        // Cutting an embed in the middle.
+        bad.push(with("part:1", json!({ "ops": [{ "retain": 2 }, { "insert": "x" }] })));
+        bad.push(edit(&|h| h["text"]["part:9"] = json!("nope")));
+        bad.push(edit(&|h| h["text"]["part:9"] = json!({ "ops": [] })));
+        bad.push(edit(&|h| {
+            h["n"] = json!(9);
+            h["reg"]["x".repeat(MAX_KEY_LEN + 1)] = json!(1);
+        }));
+        bad.push(edit(&|h| h["text"] = json!([])));
+        bad.push(edit(&|h| h["reg"] = json!(3)));
         for (i, h) in bad.iter().enumerate() {
-            let mut st = base();
+            let mut st = visible();
             let before = st.clone();
             assert!(overlay(&mut st, h).is_err(), "case {i}: {h}");
             assert_eq!(st, before, "case {i}: nothing laid on");
@@ -328,10 +281,11 @@ mod tests {
     /// Over the meta limit the hidden state is left out and the meta is as before.
     #[test]
     fn a_hidden_state_over_the_limit_is_left_out() {
+        let good = hidden_meta(&confirmed(), &visible(), &mut Vec::new()).unwrap();
         let mut meta = json!({ "ids": [1, 2] });
-        assert!(!attach(&mut meta, good(), 40));
+        assert!(!attach(&mut meta, good.clone(), 40));
         assert_eq!(meta, json!({ "ids": [1, 2] }));
-        assert!(attach(&mut meta, good(), META_LIMIT));
-        assert_eq!(meta["hidden"], good());
+        assert!(attach(&mut meta, good.clone(), META_LIMIT));
+        assert_eq!(meta["hidden"], good);
     }
 }

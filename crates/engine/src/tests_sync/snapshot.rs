@@ -4,19 +4,6 @@
 
 use super::*;
 
-/// What the host stores for the room (`sync_snapshot`): the confirmed document's bytes and `meta`.
-fn host_snapshot(s: &Session) -> (Vec<u8>, Value) {
-    let sync = s.sync.as_ref().unwrap();
-    let mut doc = s.doc.clone();
-    sync_document(sync.confirmed_state(), &mut doc).unwrap();
-    let ids = wordcraft_collab::id_table(sync.confirmed_state(), &doc).unwrap();
-    let opts = crate::cmd::file::export_options(s, &json!({}));
-    let bytes = crate::io::save_bytes_with("room.docx", &doc, None, &opts).unwrap();
-    let mut meta = wordcraft_collab::part_ids::snapshot_meta(&doc);
-    meta["ids"] = json!(ids);
-    (bytes, meta)
-}
-
 /// Someone joining at `rev` from the stored snapshot, as the host starts them.
 fn join(bytes: &[u8], meta: &Value, rev: u64, lease: u64) -> Session {
     let doc = crate::io::open_bytes("room.docx", bytes).unwrap();
@@ -26,6 +13,9 @@ fn join(bytes: &[u8], meta: &Value, rev: u64, lease: u64) -> Session {
     match ids {
         Some(t) => s.enable_sync_with_ids(rev, 0, &t).unwrap(),
         None => s.enable_sync(rev, 0).unwrap(),
+    }
+    if let Some(h) = meta.get("hidden") {
+        s.add_sync_hidden(h).unwrap();
     }
     s.sync.as_mut().unwrap().ids.add_lease(lease * 1_000_000, 1_000_000);
     s
@@ -106,7 +96,7 @@ fn room() -> (Session, Session, u64) {
 fn one_who_joins_from_the_stored_file_has_the_rooms_ids() {
     let (mut a, mut b, mut rev) = room();
     assert!(a.doc.parts.len() >= 6, "the room has every kind of part: {:?}", a.doc.parts.values().map(|p| p.kind).collect::<Vec<_>>());
-    let (bytes, meta) = host_snapshot(&a);
+    let (bytes, meta) = stored(&a);
     let mut c = join(&bytes, &meta, rev, 3);
     let diff = state_diff(c.sync.as_ref().unwrap().confirmed_state(), a.sync.as_ref().unwrap().confirmed_state());
     assert!(diff.is_empty(), "joiner / room:\n{}", diff.join("\n"));
@@ -131,7 +121,7 @@ fn one_who_joins_from_the_stored_file_has_the_rooms_ids() {
 #[test]
 fn an_older_snapshot_without_part_ids_still_starts_syncing() {
     let (a, _b, rev) = room();
-    let (bytes, meta) = host_snapshot(&a);
+    let (bytes, meta) = stored(&a);
     let old = json!({ "ids": meta["ids"] });
     let c = join(&bytes, &old, rev, 3);
     let read = crate::io::open_bytes("room.docx", &bytes).unwrap();
@@ -168,7 +158,7 @@ fn a_016_page_reads_a_015_log_and_meta() {
     // Joining at rev 1 from a 0.15 snapshot (only `ids`), then the rest of the log.
     let mut b = site(&init, 2);
     b.sync_receive(&Entry { rev: 1, base: 0, own: false, ops: log[0].clone() }).unwrap();
-    let (bytes, meta) = host_snapshot(&b);
+    let (bytes, meta) = stored(&b);
     let mut c = join(&bytes, &json!({ "ids": meta["ids"] }), 1, 3);
     for (i, ops) in log.iter().enumerate().skip(1) {
         let rev = i as u64 + 1;

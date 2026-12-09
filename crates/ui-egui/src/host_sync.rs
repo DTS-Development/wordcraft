@@ -464,33 +464,11 @@ impl WordApp {
     /// The document as the server has confirmed it, saved, with the `meta` the host stores beside it
     /// (`collab-meta`). Unconfirmed edits stay out of the file. `None` when the page isn't syncing.
     pub fn sync_snapshot(&self) -> Option<Result<(String, Vec<u8>, Value, u64), String>> {
-        let sync = self.session.sync.as_ref()?;
-        let mut doc = self.session.doc.clone();
-        let made = (|| {
-            wordcraft_collab::sync_document(sync.confirmed_state(), &mut doc).map_err(|e| e.to_string())?;
-            let ids = wordcraft_collab::id_table(sync.confirmed_state(), &doc)?;
-            let name = self.default_save_name();
-            let password = self.session.password.as_ref().map(wordcraft_engine::Password::as_str);
-            let opts = wordcraft_engine::cmd::file::export_options(&self.session, &json!({}));
-            let bytes = wordcraft_engine::io::save_bytes_with(&name, &doc, password, &opts)?;
-            // `rev`: the confirmed revision these bytes hold (made in one go, so no change slips in between).
-            let mut meta = wordcraft_collab::part_ids::snapshot_meta(&doc);
-            meta["ids"] = json!(ids);
-            // What the document does not show (hidden replies, text left in a deleted part) goes beside it, so one who
-            // joins from these bytes holds the room's state; too large for the meta, it is left out as before.
-            let visible = wordcraft_collab::state_with_ids(&doc, &ids)?;
-            let mut skipped = Vec::new();
-            if let Some(hidden) = wordcraft_collab::hidden::hidden_meta(sync.confirmed_state(), &visible, &mut skipped)
-                && !wordcraft_collab::hidden::attach(&mut meta, hidden, wordcraft_collab::hidden::META_LIMIT)
-            {
-                log::warn!("sync snapshot: hidden state left out of the meta (over the size limit)");
-            }
-            if !skipped.is_empty() {
-                log::warn!("sync snapshot: {} hidden key(s) not carried: {:?}", skipped.len(), &skipped[..skipped.len().min(5)]);
-            }
-            Ok((name, bytes, meta, sync.rev()))
-        })();
-        Some(made)
+        let rev = self.session.sync.as_ref()?.rev();
+        let name = self.default_save_name();
+        let opts = wordcraft_engine::cmd::file::export_options(&self.session, &json!({}));
+        // `rev`: the confirmed revision these bytes hold (made in one go, so no change slips in between).
+        Some(self.session.sync_snapshot(&name, &opts)?.map(|(bytes, meta)| (name, bytes, meta, rev)))
     }
 
     /// Queue the next change and an id lease request, if due.
