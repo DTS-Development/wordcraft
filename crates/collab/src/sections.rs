@@ -173,9 +173,12 @@ fn without_orphans(mut comments: BTreeMap<u32, wordcraft_doc::Comment>) -> BTree
 
 /// 상태의 주석 id -> 부모 id.
 fn comment_parents(st: &WordDoc) -> BTreeMap<u32, Option<u32>> {
-    st.reg_map("cm:")
-        .into_iter()
-        .filter_map(|(k, v)| Some((k.parse().ok()?, v.get("parent").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok()))))
+    // 값을 복제하지 않고 부모 번호만 읽는다.
+    st.reg
+        .0
+        .range::<str, _>((std::ops::Bound::Included("cm:"), std::ops::Bound::Unbounded))
+        .take_while(|(k, _)| k.starts_with("cm:"))
+        .filter_map(|(k, v)| Some((k["cm:".len()..].parse().ok()?, v.get("parent").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok()))))
         .collect()
 }
 

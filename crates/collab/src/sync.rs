@@ -282,7 +282,13 @@ impl WordSync {
             local.apply(op).map_err(|e| SyncError::Diverged(e.to_string()))?;
         }
         // 지운 주석이 돌아오면서 다시 보이는 답글은 그 답글을 모르는 참가자(저장본으로 연 사람)도 받도록 함께 보낸다.
-        let carried = crate::sections::revived_replies(&self.local, &local, &mut || ids.take()).ok_or(SyncError::IdsExhausted)?;
+        // 답글은 부모 주석 레지스터가 다시 생길 때만 다시 보이므로, 주석을 쓰는 op가 없으면 볼 것이 없다.
+        let revives = ops.iter().any(|op| matches!(op, WordOp::Reg(r) if r.key.starts_with("cm:") && r.value.is_some()));
+        let carried = if revives {
+            crate::sections::revived_replies(&self.local, &local, &mut || ids.take()).ok_or(SyncError::IdsExhausted)?
+        } else {
+            Vec::new()
+        };
         for op in &carried {
             inverse.splice(0..0, op.invert(&local));
             local.apply(op).map_err(|e| SyncError::Diverged(e.to_string()))?;
