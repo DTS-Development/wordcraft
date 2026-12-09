@@ -6,6 +6,7 @@
 //! 같은 키를 동시에 고치면 서버 순서가 뒤인 쪽이 이긴다(키별 LWW). 목록은 번호가 키라서 한가운데 삽입·삭제가
 //! 동시에 일어나면 뒤쪽 항목이 한쪽 값으로 정리된다(수렴은 한다).
 
+use craft_collab_ot::core::Doc;
 use craft_collab_ot::reg::RegOp;
 use craft_collab_ot::text::TextOp;
 use serde::de::DeserializeOwned;
@@ -198,6 +199,63 @@ pub fn revived_replies(before: &WordDoc, after: &WordDoc, next_id: &mut dyn FnMu
         out.push(WordOp::Reg(RegOp::del(old_key)));
     }
     Some(out)
+}
+
+/// 지운 주석을 다시 만드는 편집(undo·redo)이, 레지스터는 없이 글만 남은 part(누가 동시에 지워서 다시 넣은
+/// 글이 남음)를 다시 쓰면 그 op는 남은 글을 기준으로 한 delta가 된다. 저장본으로 들어온 참가자는 그 글을
+/// 모르므로 받지 못하고 갈라진다. 그런 part는 새 번호로 옮겨, 빈 part에 내용 전체를 넣는 op로 바꾼다. 남은
+/// 글은 아무도 보지 않는 채로 그대로 둔다.
+pub fn fresh_comment_parts(before: &WordDoc, ops: Vec<WordOp>, next_id: &mut dyn FnMut() -> Option<u64>) -> Option<Vec<WordOp>> {
+    let parts: BTreeSet<u32> = ops
+        .iter()
+        .filter_map(|op| match op {
+            WordOp::Reg(r) if r.key.starts_with("cm:") => r.value.as_ref()?.get("part")?.as_u64().and_then(|p| u32::try_from(p).ok()),
+            _ => None,
+        })
+        .filter(|p| {
+            let key = part_key(*p);
+            !before.reg.0.contains_key(&key)
+                && !before.story(&key).is_empty()
+                && ops.iter().any(|op| matches!(op, WordOp::Reg(r) if r.key == key && r.value.is_some()))
+        })
+        .collect();
+    if parts.is_empty() {
+        return Some(ops);
+    }
+    let mut after = before.clone();
+    // 적용되지 않는 op는 그대로 돌려줘 호출한 쪽이 갈라짐으로 알린다.
+    if ops.iter().any(|op| after.apply(op).is_err()) {
+        return Some(ops);
+    }
+    let mut ops = ops;
+    for p in parts {
+        let (old_key, new) = (part_key(p), u32::try_from(next_id()?).ok()?);
+        let new_key = part_key(new);
+        let text = after.story(&old_key);
+        let mut out = Vec::with_capacity(ops.len() + 1);
+        for op in ops {
+            match op {
+                WordOp::Text(t) if t.key == old_key => {}
+                WordOp::Reg(mut r) if r.key == old_key => {
+                    r.key = new_key.clone();
+                    let set = r.value.is_some();
+                    out.push(WordOp::Reg(r));
+                    if set && !text.is_empty() {
+                        out.push(WordOp::Text(TextOp { key: new_key.clone(), delta: text.clone() }));
+                    }
+                }
+                WordOp::Reg(mut r) if r.key.starts_with("cm:") && r.value.as_ref().and_then(|v| v.get("part")).and_then(Value::as_u64) == Some(u64::from(p)) => {
+                    if let Some(v) = r.value.as_mut() {
+                        v["part"] = json!(new);
+                    }
+                    out.push(WordOp::Reg(r));
+                }
+                op => out.push(op),
+            }
+        }
+        ops = out;
+    }
+    Some(ops)
 }
 
 /// 상태 -> 문서(이 영역들만). 바뀌지 않은 영역은 그대로 둔다.

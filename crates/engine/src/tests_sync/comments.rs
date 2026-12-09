@@ -224,11 +224,23 @@ fn comment_seed(seed: u64) -> u64 {
     replies
 }
 
-/// Known failure (fix pending): a comment deleted while someone else re-creates it (undo/redo of
-/// a delete) leaves text in a part whose register is gone; a later edit to that part fails with
-/// "delta가 문서 길이 0보다 길다". It is the same with or without the reply carry of the undo.
+/// A comment deleted while someone re-creates it (undo of a delete) left text in a part whose
+/// register was gone; re-creating that part again sent a change against that text, which one who
+/// reopened from the snapshot does not have. The re-created part now gets a new number.
 #[test]
-#[ignore = "알려진 실패: 동시 삭제·재생성 뒤 레지스터 없는 part에 글이 남는다(comments-016.md word 절 버그 2)"]
 fn comment_seed_484_converges() {
     comment_seed(484);
+}
+
+/// Known failures (fix pending): one who reopened from the snapshot does not have the state the
+/// document does not show (a hidden reply's register, text left in a part without a register).
+/// When that state comes back by a path other than my own undo (another's edit racing the delete,
+/// a later change against the left text), that person diverges. 618, 729: comments differ; 1029:
+/// a change against left text; 1123: the body differs. None fail without the reopening step.
+#[test]
+#[ignore = "알려진 실패: 저장본으로 다시 연 참가자가 보이지 않는 state를 몰라 갈라진다(comments-016.md word 절, (나) 결정 대기)"]
+fn comment_seeds_after_reopening_converge() {
+    for seed in [618, 729, 1029, 1123] {
+        comment_seed(seed);
+    }
 }
