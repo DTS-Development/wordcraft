@@ -230,8 +230,8 @@ mod tests {
         assert_eq!(hidden_meta(&v, &v, &mut skipped), None, "nothing differs, nothing carried");
     }
 
-    /// A patch that would not give the confirmed state (here a sequence differs) carries only what it can, and a
-    /// key it cannot carry is reported.
+    /// A text the patch cannot carry (here `note:1`, not a text key) is left out and reported; the patch carries the
+    /// rest (the check is "the same on the keys it carries").
     #[test]
     fn what_cannot_be_carried_is_reported() {
         let mut c = confirmed();
