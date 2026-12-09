@@ -1230,6 +1230,7 @@ impl Session {
                 // kind and text instead, so one who joins still gets the room's numbers (the hidden state mends
                 // what a wrong pair leaves) rather than new ones that every later edit of a part would trip on.
                 if !wordcraft_collab::part_ids::restore(&mut back, &meta) {
+                    log::info!("sync snapshot: the saved file drops a part reference, parts paired by kind and text");
                     meta["parts"] = serde_json::json!(wordcraft_collab::part_ids::paired_parts(&doc, &back));
                     if !wordcraft_collab::part_ids::restore(&mut back, &meta) {
                         log::warn!("sync snapshot: the saved file's parts do not match the meta's part ids");
