@@ -140,6 +140,8 @@ fn reopen(s: &mut Session, rev: u64, reset: bool, hidden: bool) {
 /// (late join or reload), and the server replays the log to it as transform context.
 fn run_with(seed: u64, sites: usize, steps: usize, command: fn(&mut Rng, &mut Session), reopens: bool) -> Vec<Session> {
     let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    // Draws for reloads with an edit not sent yet come from their own stream, so a seed's other steps stay as they were.
+    let mut rp = Rng(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
     let init = start();
     let mut ss: Vec<Session> = (0..sites).map(|i| site(&init, i as u64 + 1)).collect();
     let mut log = 0u64;
@@ -181,8 +183,8 @@ fn run_with(seed: u64, sites: usize, steps: usize, command: fn(&mut Rng, &mut Se
                     }
                     // A reload now and then with an edit of mine not sent yet: it is carried over the reload (over
                     // what the file changed and the hidden state put back) and sent after.
-                    if reset && r.below(2) == 0 {
-                        command(&mut r, &mut ss[c]);
+                    if reset && rp.below(2) == 0 {
+                        command(&mut rp, &mut ss[c]);
                     }
                     let before = ss[c].sync.as_ref().unwrap().confirmed_state().clone();
                     let local_before = ss[c].sync.as_ref().unwrap().local_state().clone();
