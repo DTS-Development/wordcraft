@@ -264,3 +264,28 @@ fn a_note_reference_the_file_drops_keeps_the_part_ids_on_reload() {
     assert_eq!(after.reg, before.reg);
 }
 
+/// A password-protected document's snapshot is encrypted, and what one who opens it with the password gets is
+/// what the meta was found against (the saver reads back the plain bytes, not decrypting its own file again).
+#[test]
+fn a_password_protected_snapshot_is_encrypted_and_reads_back_the_same() {
+    let init = start();
+    let mut s = site(&init, 1);
+    s.password = Some(crate::io::Password::new("pw"));
+    s.run("caret.docStart", &json!({})).unwrap();
+    s.run("review.newComment", &json!({"text": "c"})).unwrap();
+    let mut rev = 0;
+    while let Some(b) = s.sync.as_mut().unwrap().next_send() {
+        rev += 1;
+        s.sync_receive(&Entry { rev, base: b.base, own: true, ops: b.ops }).unwrap();
+    }
+    let opts = crate::cmd::file::export_options(&s, &json!({}));
+    let (bytes, meta) = s.sync_snapshot("room.docx", &opts).unwrap().unwrap();
+    assert!(wordcraft_docx::is_encrypted(&bytes));
+    let (mut back, encrypted) = crate::io::open_bytes_with("room.docx", &bytes, Some("pw")).unwrap();
+    assert!(encrypted);
+    assert!(wordcraft_collab::part_ids::restore(&mut back, &meta));
+    let ids: Vec<u64> = serde_json::from_value(meta["ids"].clone()).unwrap();
+    let st = wordcraft_collab::state_with_ids(&back, &ids).unwrap();
+    assert_eq!(&st, s.sync.as_ref().unwrap().confirmed_state());
+    assert!(meta.get("hidden").is_none());
+}

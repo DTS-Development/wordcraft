@@ -168,6 +168,12 @@ pub fn open_bytes_in(name: &str, bytes: &[u8], password: Option<&str>, region: &
     Ok((doc, encrypted))
 }
 
+/// Read back bytes this session has just saved (plain, not encrypted) to see what one who opens them gets: the
+/// same reading and opening as [`open_bytes`], without loading the embedded fonts again (this session has them).
+pub(crate) fn read_back(name: &str, bytes: &[u8]) -> Result<Document, String> {
+    read_bytes(name, bytes, None, &region_page(&wordcraft_geom::Region::default())).map(|(doc, _)| doc)
+}
+
 /// Load the fonts `doc` embeds (#1171) for this run, in memory only: text set in a font that isn't
 /// installed then lays out and exports with it instead of a fallback. Faces already available
 /// stay as they are.

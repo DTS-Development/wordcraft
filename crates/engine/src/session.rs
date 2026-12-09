@@ -1213,14 +1213,19 @@ impl Session {
             let mut doc = self.doc.clone();
             wordcraft_collab::sync_document(live, &mut doc).map_err(|e| e.to_string())?;
             let password = self.password.as_ref().map(crate::io::Password::as_str);
-            let bytes = crate::io::save_bytes_with(name, &doc, password, opts)?;
+            // Read back the plain bytes (what a password opens to), and encrypt only the bytes handed out.
+            let plain = crate::io::save_bytes_opts(name, &doc, opts)?;
+            let encrypted = match password {
+                Some(pw) if crate::io::can_encrypt(name) => Some(wordcraft_docx::encrypt(&plain, pw).map_err(|e| e.to_string())?),
+                _ => None,
+            };
             let mut meta = wordcraft_collab::part_ids::snapshot_meta(&doc);
             // What one who joins holds is what these bytes read back as (a file drops what it does not reference: a
             // part nothing points at, a hidden reply's text): the ids and the hidden state are found against that.
             // Should reading them back fail, the snapshot is still made, with the ids found on the document saved
             // and no hidden state (as before).
             let read_back = (|| {
-                let (mut back, _) = crate::io::open_bytes_with(name, &bytes, password)?;
+                let mut back = crate::io::read_back(name, &plain)?;
                 // The file may drop a reference (a note reference inside a note): then the parts are paired by
                 // kind and text instead, so one who joins still gets the room's numbers (the hidden state mends
                 // what a wrong pair leaves) rather than new ones that every later edit of a part would trip on.
@@ -1252,7 +1257,7 @@ impl Session {
             if !skipped.is_empty() {
                 log::warn!("sync snapshot: {} hidden key(s) not carried: {:?}", skipped.len(), &skipped[..skipped.len().min(5)]);
             }
-            Ok((bytes, meta))
+            Ok((encrypted.unwrap_or(plain), meta))
         })();
         Some(made)
     }
