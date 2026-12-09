@@ -482,7 +482,7 @@ mod tests {
         };
         let words = ["a", "b", "c", "*a", "dd"];
         for _ in 0..500 {
-            let mut list = |next: &mut dyn FnMut(u64) -> u64| (0..next(8)).map(|_| words[next(5) as usize]).collect::<Vec<_>>();
+            let list = |next: &mut dyn FnMut(u64) -> u64| (0..next(8)).map(|_| words[next(5) as usize]).collect::<Vec<_>>();
             let (x, y) = (list(&mut next), list(&mut next));
             let (a, b) = (doc(&x), doc(&y));
             assert_eq!(a.compose(&diff_by_paragraph(&a, &b)), b, "{x:?} -> {y:?}");
