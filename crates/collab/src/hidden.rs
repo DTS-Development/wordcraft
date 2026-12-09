@@ -260,6 +260,9 @@ fn matches_of<T: PartialEq>(a: &[T], b: &[T], max_d: usize) -> Option<Vec<(usize
 /// `a` -> `b`(둘 다 삽입만 있는 글) delta. [`Delta::diff`]와 같은 결과 글을 만들되, 단락 단위로 먼저 맞추고 다른
 /// 단락 묶음 안에서만 글자 단위로 비교한다. 그래서 patch 크기와 비교 비용이 실제로 다른 곳에 비례한다(떨어진 두 곳이
 /// 달라도 본문 전체를 다시 넣지 않고, 같은 단락은 글자로 펼치지 않는다).
+///
+/// 단락은 op 슬라이스로 비교하므로 두 delta가 정규형이라고 본다(같은 attrs의 이웃 글은 한 op — `Delta::push`가
+/// 합친다). 같은 단락이 다르게 쪼개져 있으면 다른 단락으로 보아 결과는 맞되 patch만 커진다.
 fn diff_by_paragraph(a: &Delta, b: &Delta) -> Delta {
     let (pa, pb) = (paragraphs(a), paragraphs(b));
     let pairs = matches_of(&pa, &pb, MAX_PARA_EDITS).unwrap_or_default();
