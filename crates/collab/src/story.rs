@@ -165,8 +165,11 @@ pub fn delta_to_blocks(d: &Delta, table: &mut dyn FnMut(u64) -> Result<Table, St
                     }
                     if let Some(mut s) = section {
                         revs.to_index(&mut s);
-                        cur.section =
-                            Some(serde_json::from_value(s).map_err(|e| StoryError::Bad(e.to_string()))?);
+                        let mut section: wordcraft_doc::section::SectionProps =
+                            serde_json::from_value(s).map_err(|e| StoryError::Bad(e.to_string()))?;
+                        // 원격 값은 파일이 담을 수 있는 범위로 맞춘다(마지막 구역 `ls:`와 같다).
+                        section.sanitize();
+                        cur.section = Some(Box::new(section));
                     }
                     out.push(Arc::new(Block::Para(std::mem::replace(&mut cur, Paragraph::new()))));
                     dirty = false;

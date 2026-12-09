@@ -82,3 +82,58 @@ fn a_last_section_change_reaches_the_other_from_a_015_state() {
     assert!(b.doc.last_section.landscape);
     assert_eq!(a.doc.last_section, b.doc.last_section);
 }
+
+/// A last section from a remote edit that no file can hold (thousands of columns, a negative margin, a size
+/// that is not finite) is put in the range the file reader gives, the same on both; a field of the wrong type
+/// keeps the document's value instead of stopping the sync.
+#[test]
+fn a_remote_last_section_out_of_range_is_put_in_range() {
+    let init = start();
+    let (mut a, mut b) = (site(&init, 1), site(&init, 2));
+    let page_h = a.doc.last_section.page_h;
+    let ops: Vec<WordOp> = [
+        ("ls:columns", json!({"count": 4_000_000_000u64, "space": -3.0, "widths": vec![[100.0, 1e39]; 1000]})),
+        ("ls:marginTop", json!(-50.0)),
+        ("ls:pageW", json!(1e39)),
+        ("ls:pageH", json!("x")),
+    ]
+    .into_iter()
+    .map(|(k, v)| serde_json::from_value(json!({"t": "reg", "key": k, "v": v})).unwrap())
+    .collect();
+    for s in [&mut a, &mut b] {
+        s.sync_receive(&Entry { rev: 1, base: 0, own: false, ops: ops.clone() }).unwrap();
+    }
+    assert_eq!(a.doc.last_section, b.doc.last_section);
+    let l = &a.doc.last_section;
+    assert_eq!((l.columns.count, l.columns.widths.len(), l.columns.space), (45, 45, 0.0));
+    assert!(l.columns.widths.iter().all(|(w, sp)| *w == 100.0 && *sp == 0.0));
+    assert_eq!(l.margin_top, 50.0);
+    assert_eq!(l.page_w, wordcraft_doc::section::SectionProps::default().page_w);
+    assert_eq!(l.page_h, page_h, "the field that does not read keeps the document's value");
+}
+
+/// A section read from a file is already in range: putting it in range changes nothing.
+#[test]
+fn a_section_read_from_a_file_is_left_as_it_is() {
+    let mut s = Session::new(Document::new());
+    for (id, v) in [
+        ("layout.columns", json!({"count": 3, "apply": "document"})),
+        ("layout.orientation", json!({"value": "landscape"})),
+        ("layout.margins", json!({"preset": "wide"})),
+    ] {
+        s.run(id, &v).unwrap_or_else(|e| panic!("{id}: {e:?}"));
+    }
+    let mut d = s.doc.clone();
+    let l = &mut d.last_section;
+    l.columns.widths = vec![(100.0, 10.0), (200.0, 0.0)];
+    l.columns.count = 2;
+    l.line_numbers = Some(wordcraft_doc::section::LineNumbering { count_by: 5, start: 3, distance: 12.0, ..Default::default() });
+    l.doc_grid = Some(wordcraft_doc::section::DocGrid { line_pitch: 20.0, char_space: 100, ..Default::default() });
+    l.footnote_pr.num_start = Some(4);
+    l.page_num_start = Some(7);
+    let back = wordcraft_docx::read(&wordcraft_docx::write(&d).unwrap()).unwrap();
+    let mut sane = back.last_section.clone();
+    sane.sanitize();
+    assert_eq!(sane, back.last_section);
+    assert_eq!(back.last_section.columns.widths.len(), 2, "the file held the settings: {:?}", back.last_section);
+}

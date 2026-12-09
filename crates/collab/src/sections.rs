@@ -329,13 +329,32 @@ pub fn project(st: &WordDoc, doc: &mut Document) -> Result<(), StoryError> {
     let ls = st.reg_map(LS);
     if !ls.is_empty() {
         let revs = crate::revs::Revs::of_doc(doc);
+        let read = |mut v: Value| {
+            revs.to_index(&mut v);
+            parse::<wordcraft_doc::section::SectionProps>(v)
+        };
         let mut v = val(&doc.last_section);
         revs.to_ids(&mut v);
-        if let Value::Object(m) = &mut v {
-            m.extend(ls);
+        let mut all = v.clone();
+        if let Value::Object(m) = &mut all {
+            m.extend(ls.clone());
         }
-        revs.to_index(&mut v);
-        let last: wordcraft_doc::section::SectionProps = parse(v)?;
+        // 읽히지 않는 필드(형식이 틀린 값)는 그 필드만 문서 값을 둔다: 모두 같은 순서로 같은 규칙을 따르니 같아진다.
+        let mut last = match read(all) {
+            Ok(l) => l,
+            Err(_) => {
+                for (k, x) in ls {
+                    let mut t = v.clone();
+                    t[k.as_str()] = x;
+                    if read(t.clone()).is_ok() {
+                        v = t;
+                    }
+                }
+                read(v)?
+            }
+        };
+        // 원격 값은 파일이 담을 수 있는 범위로 맞춘다(문서에서 온 값은 그대로다).
+        last.sanitize();
         if last != doc.last_section {
             doc.last_section = last;
         }

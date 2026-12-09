@@ -805,6 +805,63 @@ impl SectionProps {
             own.even = own.even.or(prev.even);
         }
     }
+    /// Put the values in the range the .docx reader gives (`sectpr`): a section a remote edit brings
+    /// (simultaneous editing) can hold what no file can, such as a size that is not finite, a negative margin
+    /// or thousands of columns. Every site does the same, so they still agree; a section read from a file
+    /// or set by a command is left as it is.
+    pub fn sanitize(&mut self) {
+        let d = SectionProps::default();
+        let finite = |v: f32, or: f32| if v.is_finite() { v } else { or };
+        self.page_w = finite(self.page_w, d.page_w).max(36.0);
+        self.page_h = finite(self.page_h, d.page_h).max(36.0);
+        let side = self.page_w.max(self.page_h);
+        for (v, or) in [
+            (&mut self.margin_top, d.margin_top),
+            (&mut self.margin_bottom, d.margin_bottom),
+            (&mut self.margin_left, d.margin_left),
+            (&mut self.margin_right, d.margin_right),
+            (&mut self.header, d.header),
+            (&mut self.footer, d.footer),
+            (&mut self.gutter, d.gutter),
+        ] {
+            *v = finite(*v, or).abs().min(side);
+        }
+        let c = &mut self.columns;
+        c.count = c.count.clamp(1, 45);
+        c.space = finite(c.space, 0.0).max(0.0);
+        c.widths.truncate(45);
+        for (w, sp) in &mut c.widths {
+            *w = finite(*w, 0.0).max(0.0);
+            *sp = finite(*sp, 0.0).max(0.0);
+        }
+        if !c.widths.is_empty() {
+            c.count = c.widths.len() as u32;
+        }
+        if let Some(l) = &mut self.line_numbers {
+            l.count_by = l.count_by.clamp(1, 100);
+            l.start = l.start.clamp(1, 32_768);
+            l.distance = finite(l.distance, 0.0).max(0.0);
+        }
+        if let Some(g) = &mut self.doc_grid {
+            if !(g.line_pitch.is_finite() && g.line_pitch > 0.0) {
+                g.line_pitch = DocGrid::default().line_pitch;
+            }
+            g.line_pitch = g.line_pitch.min(MAX_GRID_PITCH);
+            g.char_space = g.char_space.clamp(-MAX_CHAR_SPACE, MAX_CHAR_SPACE);
+        }
+        for n in [&mut self.footnote_pr, &mut self.endnote_pr] {
+            n.num_start = n.num_start.map(|v| v.clamp(1, MAX_NOTE_START));
+        }
+        if let Some(b) = &mut self.page_borders {
+            for s in [&mut b.top, &mut b.left, &mut b.bottom, &mut b.right, &mut b.between, &mut b.inside_v].into_iter().flatten() {
+                s.width = finite(s.width, 0.0);
+                s.space = finite(s.space, 0.0);
+            }
+        }
+        if let Some(c) = &mut self.fmt_change {
+            c.old.sanitize();
+        }
+    }
     /// Width of the text area, points.
     pub fn text_width(&self) -> f32 {
         (self.page_w - self.margin_left - self.margin_right - self.gutter).max(18.0)
