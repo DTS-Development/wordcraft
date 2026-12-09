@@ -1196,6 +1196,10 @@ impl Session {
             self.new_header_parts.clear();
             self.touch();
             self.relayout();
+        } else if meta.get("parts").is_some() {
+            // The file's parts do not match the meta's list: the room's ids are not put back, so the room's later
+            // edits to those parts may not land here.
+            log::warn!("snapshot meta: the document's parts do not match the stored part ids; kept as read");
         }
     }
 
