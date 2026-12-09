@@ -14,7 +14,7 @@
 
 use craft_collab_ot::core::Doc;
 use craft_collab_ot::reg::RegOp;
-use craft_collab_ot::text::{Delta, TextOp};
+use craft_collab_ot::text::{Delta, Insert, Op, TextOp};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 
@@ -70,7 +70,7 @@ pub fn hidden_meta(confirmed: &WordDoc, visible: &WordDoc, skipped: &mut Vec<Str
             continue;
         }
         if text_key(k) {
-            text.insert(k.clone(), serde_json::to_value(v.diff(c)).ok()?);
+            text.insert(k.clone(), serde_json::to_value(diff_by_paragraph(v, c)).ok()?);
         } else {
             skipped.push(k.clone());
         }
@@ -124,8 +124,9 @@ pub fn attach(meta: &mut Value, hidden: Value, limit: usize) -> bool {
     true
 }
 
-/// `hidden`(meta의 `hidden`, [`hidden_meta`]의 patch)을 `st`에 적용한다. 모두 검사한 뒤에만 적용하고, 맞지 않으면
-/// 아무것도 바꾸지 않고 까닭을 돌려준다. 적용한 키 수를 돌려준다.
+/// `hidden`(meta의 `hidden`, [`hidden_meta`]의 patch)을 `st`에 적용한다. 모두 검사한 뒤에만 적용하고, 검사에서
+/// 맞지 않으면 아무것도 바꾸지 않고 까닭을 돌려준다. 적용한 키 수를 돌려준다. 검사를 지난 뒤 적용 중에 실패하면
+/// `st`는 일부만 바뀌었을 수 있다(호출하는 쪽은 모두 버릴 사본에 적용한다: 되돌리려고 state를 복제하지 않는다).
 pub fn overlay(st: &mut WordDoc, hidden: &Value) -> Result<usize, String> {
     let empty = Map::new();
     let obj = hidden.as_object().ok_or("hidden이 객체가 아니다")?;
@@ -168,14 +169,122 @@ pub fn overlay(st: &mut WordDoc, hidden: &Value) -> Result<usize, String> {
         }));
     }
     // 길이를 맞춰 두었으니 적용은 실패하지 않을 것이다. 그래도 실패하면 처음 상태로 돌린다.
-    let before = st.clone();
     for op in &ops {
         if let Err(e) = st.apply(op) {
-            *st = before;
             return Err(format!("hidden을 적용하지 못했다: {e}"));
         }
     }
     Ok(count)
+}
+
+/// 같은 단락을 몇 번까지 어긋나게 볼지(Myers D 한도). 넘으면 가운데를 한 덩어리로 맞춘다.
+const MAX_PARA_EDITS: usize = 2_000;
+
+/// 단락 표시 embed(`{"p": ..}`)로 끝나는 op 묶음으로 나눈다(마지막 묶음은 표시 없이 끝날 수 있다).
+fn paragraphs(d: &Delta) -> Vec<&[Op]> {
+    let ops = d.ops();
+    let mut out = Vec::new();
+    let mut from = 0;
+    for (i, op) in ops.iter().enumerate() {
+        if matches!(op, Op::Insert { ins: Insert::Embed(Value::Object(m)), .. } if m.contains_key("p")) {
+            out.push(&ops[from..=i]);
+            from = i + 1;
+        }
+    }
+    if from < ops.len() {
+        out.push(&ops[from..]);
+    }
+    out
+}
+
+/// `a`의 앞에서부터 같은 `b` 짝(Myers, 다른 곳 수 D에 대해 O((N+M)·D), 시간·메모리는 D² 이내). D가 `max_d`를
+/// 넘으면 `None`.
+fn matches_of<T: PartialEq>(a: &[T], b: &[T], max_d: usize) -> Option<Vec<(usize, usize)>> {
+    let (n, m) = (a.len() as isize, b.len() as isize);
+    let max = (n + m) as usize;
+    let off = max as isize + 1;
+    let mut v = vec![0isize; 2 * max + 3];
+    // trace[d]: 단계 d를 마친 뒤 대각선 -d..=d의 끝 x.
+    let mut trace: Vec<Vec<isize>> = Vec::new();
+    for d in 0..=(max.min(max_d) as isize) {
+        let mut done = false;
+        for k in (-d..=d).step_by(2) {
+            let i = (k + off) as usize;
+            let mut x = if k == -d || (k != d && v[i - 1] < v[i + 1]) { v[i + 1] } else { v[i - 1] + 1 };
+            let mut y = x - k;
+            while x < n && y < m && a[x as usize] == b[y as usize] {
+                x += 1;
+                y += 1;
+            }
+            v[i] = x;
+            if x >= n && y >= m {
+                done = true;
+            }
+        }
+        trace.push(v[(off - d) as usize..=(off + d) as usize].to_vec());
+        if done {
+            // 끝에서 거슬러 오르며 대각선(같은 짝)을 모은다.
+            let mut out = Vec::new();
+            let (mut x, mut y) = (n, m);
+            for d in (1..=d).rev() {
+                let k = x - y;
+                let prev = &trace[d as usize - 1];
+                let at = |k: isize| prev[(k + d - 1) as usize];
+                let pk = if k == -d || (k != d && at(k - 1) < at(k + 1)) { k + 1 } else { k - 1 };
+                let px = at(pk);
+                let py = px - pk;
+                // 단계 d의 한 걸음은 (px, py)에서 아래(pk = k + 1) 또는 오른쪽으로 가고, 그 뒤가 대각선이다.
+                let (mx, my) = if pk == k + 1 { (px, py + 1) } else { (px + 1, py) };
+                while x > mx && y > my {
+                    x -= 1;
+                    y -= 1;
+                    out.push((x as usize, y as usize));
+                }
+                x = px;
+                y = py;
+            }
+            while x > 0 && y > 0 {
+                x -= 1;
+                y -= 1;
+                out.push((x as usize, y as usize));
+            }
+            out.reverse();
+            return Some(out);
+        }
+    }
+    None
+}
+
+/// `a` -> `b`(둘 다 삽입만 있는 글) delta. [`Delta::diff`]와 같은 결과 글을 만들되, 단락 단위로 먼저 맞추고 다른
+/// 단락 묶음 안에서만 글자 단위로 비교한다. 그래서 patch 크기와 비교 비용이 실제로 다른 곳에 비례한다(떨어진 두 곳이
+/// 달라도 본문 전체를 다시 넣지 않고, 같은 단락은 글자로 펼치지 않는다).
+fn diff_by_paragraph(a: &Delta, b: &Delta) -> Delta {
+    let (pa, pb) = (paragraphs(a), paragraphs(b));
+    let pairs = matches_of(&pa, &pb, MAX_PARA_EDITS).unwrap_or_default();
+    let len = |ps: &[&[Op]]| ps.iter().flat_map(|p| p.iter()).map(Op::len).sum::<usize>();
+    let mut out = Delta::new();
+    // 다른 단락 묶음 [ai..aj) -> [bi..bj): 글자 단위로 비교하고 남은 길이는 건너뛴다.
+    let gap = |out: &mut Delta, a: &[&[Op]], b: &[&[Op]]| {
+        if a.is_empty() && b.is_empty() {
+            return;
+        }
+        let whole = |ps: &[&[Op]]| Delta::from_ops(ps.iter().flat_map(|p| p.iter().cloned()).collect());
+        let d = whole(a).diff(&whole(b));
+        let rest = len(a) - d.base_len();
+        for op in d.ops() {
+            out.push(op.clone());
+        }
+        out.push(Op::Retain { n: rest, attrs: None });
+    };
+    let (mut i, mut j) = (0, 0);
+    for (x, y) in pairs {
+        gap(&mut out, &pa[i..x], &pb[j..y]);
+        out.push(Op::Retain { n: len(&pa[x..=x]), attrs: None });
+        i = x + 1;
+        j = y + 1;
+    }
+    gap(&mut out, &pa[i..], &pb[j..]);
+    out.chop()
 }
 
 #[cfg(test)]
@@ -298,5 +407,94 @@ mod tests {
         assert_eq!(meta, json!({ "ids": [1, 2] }));
         assert!(attach(&mut meta, good.clone(), META_LIMIT));
         assert_eq!(meta["hidden"], good);
+    }
+
+    /// A body of some hundred pages whose saved file lacks two comment anchors far apart (as two orphan threads
+    /// leave it): the patch carries the two places, not the whole body in between, and stays far under the meta
+    /// limit (a plain character diff gives up past its limit and puts the whole middle in).
+    #[test]
+    fn far_apart_differences_make_a_small_patch() {
+        let para = |i: usize| format!("Paragraph {i}: a line of ordinary text that fills a little of a page. ");
+        let anchor = |id: u32| json!({ "obj": { "type": "commentStart", "id": id } });
+        let (mut seen, mut want) = (Delta::new(), Delta::new());
+        for i in 0..5_000 {
+            seen = seen.insert(&para(i), None).insert_embed(mark(), None);
+            want = want.insert(&para(i), None);
+            if i == 10 || i == 4_990 {
+                want = want.insert_embed(anchor(i as u32), None);
+            }
+            want = want.insert_embed(mark(), None);
+        }
+        let d = diff_by_paragraph(&seen, &want);
+        assert_eq!(seen.compose(&d), want);
+        let size = serde_json::to_vec(&d).unwrap().len();
+        assert!(size < 1_000, "patch of {size} bytes");
+        assert!(serde_json::to_vec(&seen.diff(&want)).unwrap().len() > 100_000, "the plain diff is the whole middle");
+        let (mut c, mut v) = (WordDoc::default(), WordDoc::default());
+        c.text.0.insert("body".into(), want);
+        v.text.0.insert("body".into(), seen);
+        let h = hidden_meta(&c, &v, &mut Vec::new()).unwrap();
+        assert!(serde_json::to_vec(&h).unwrap().len() < 2_000);
+    }
+
+    /// The paragraph diff gives the same text as the plain one for paragraphs added, removed, changed, moved and
+    /// with formatting changed, and when it gives up on matching paragraphs.
+    #[test]
+    fn the_paragraph_diff_gives_the_target() {
+        let bold = Some([("b".to_string(), json!(true))].into_iter().collect());
+        let doc = |ps: &[&str]| {
+            let mut d = Delta::new();
+            for p in ps {
+                let (t, attrs) = match p.strip_prefix('*') {
+                    Some(t) => (t, bold.clone()),
+                    None => (*p, None),
+                };
+                d = d.insert(t, attrs).insert_embed(mark(), None);
+            }
+            d
+        };
+        let cases: Vec<(Vec<&str>, Vec<&str>)> = vec![
+            (vec![], vec!["a"]),
+            (vec!["a"], vec![]),
+            (vec!["a", "b", "c"], vec!["a", "c"]),
+            (vec!["a", "c"], vec!["a", "b", "c"]),
+            (vec!["a", "b", "c", "d"], vec!["d", "b", "c", "a"]),
+            (vec!["one", "two", "three"], vec!["one", "twin", "three"]),
+            (vec!["x", "y"], vec!["*x", "y", "z"]),
+            (vec!["a", "a", "a", "b"], vec!["b", "a", "a"]),
+        ];
+        for (a, b) in &cases {
+            let (a, b) = (doc(a), doc(b));
+            assert_eq!(a.compose(&diff_by_paragraph(&a, &b)), b, "{a:?} -> {b:?}");
+            // Without a mark at the end too.
+            let (a2, b2) = (a.compose(&Delta::new().retain(a.target_len(), None).insert("tail", None)), b.compose(&Delta::new().retain(b.target_len(), None).insert("end", None)));
+            assert_eq!(a2.compose(&diff_by_paragraph(&a2, &b2)), b2);
+        }
+        let (a, b) = (doc(&["a", "b", "c"]), doc(&["c", "b", "a"]));
+        assert_eq!(matches_of(&paragraphs(&a), &paragraphs(&b), 0), None);
+        // Random lists of a few paragraphs: the matches found are a common subsequence as long as the longest.
+        let mut r: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = |n: u64| {
+            r ^= r << 13;
+            r ^= r >> 7;
+            r ^= r << 17;
+            r % n
+        };
+        let words = ["a", "b", "c", "*a", "dd"];
+        for _ in 0..500 {
+            let mut list = |next: &mut dyn FnMut(u64) -> u64| (0..next(8)).map(|_| words[next(5) as usize]).collect::<Vec<_>>();
+            let (x, y) = (list(&mut next), list(&mut next));
+            let (a, b) = (doc(&x), doc(&y));
+            assert_eq!(a.compose(&diff_by_paragraph(&a, &b)), b, "{x:?} -> {y:?}");
+            let m = matches_of(&x, &y, usize::MAX).unwrap();
+            assert!(m.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1) && m.iter().all(|(i, j)| x[*i] == y[*j]), "{x:?} {y:?} {m:?}");
+            let mut lcs = vec![vec![0usize; y.len() + 1]; x.len() + 1];
+            for i in (0..x.len()).rev() {
+                for j in (0..y.len()).rev() {
+                    lcs[i][j] = if x[i] == y[j] { lcs[i + 1][j + 1] + 1 } else { lcs[i + 1][j].max(lcs[i][j + 1]) };
+                }
+            }
+            assert_eq!(m.len(), lcs[0][0], "{x:?} {y:?}");
+        }
     }
 }
