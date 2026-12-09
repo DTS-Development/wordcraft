@@ -289,3 +289,68 @@ fn a_password_protected_snapshot_is_encrypted_and_reads_back_the_same() {
     assert_eq!(&st, s.sync.as_ref().unwrap().confirmed_state());
     assert!(meta.get("hidden").is_none());
 }
+
+/// The paired parts when both a reference the file drops (a note inside a note) and a comment without its part
+/// (its register dropped) come with notes whose text changes on reading (an unlocked DATE field): comments go by
+/// their number, notes by text and then by kind in order, so each part keeps its own room number.
+#[test]
+fn paired_parts_keep_each_part_its_own_number() {
+    let body_end = |s: &mut Session| s.sel = Selection::caret(s.doc.end_of(wordcraft_doc::StoryRef::Body));
+    // The room starts on a file saved another day: its date fields show an older date, and reading the room's
+    // snapshot back puts today's date in.
+    let mut init = Session::new(start());
+    init.run("caret.docStart", &json!({})).unwrap();
+    init.run("references.footnote", &json!({"text": "outer"})).unwrap();
+    init.run("references.footnote", &json!({"text": "inner"})).unwrap();
+    for t in ["c", "d", "e"] {
+        body_end(&mut init);
+        init.run("references.footnote", &json!({"text": t})).unwrap();
+        init.run("insert.field", &json!({"instr": "DATE", "result": "then"})).unwrap();
+    }
+    let mut init = init.doc.clone();
+    for id in init.parts.keys().copied().collect::<Vec<_>>() {
+        let story = wordcraft_doc::StoryRef::Part(id);
+        for path in init.para_paths(story) {
+            for o in &mut init.para_mut(story, &path).unwrap().objects {
+                if let wordcraft_doc::InlineObject::Field { result, .. } = o {
+                    *result = "1/1/2000".into();
+                }
+            }
+        }
+    }
+    let mut s = site(&init, 1);
+    body_end(&mut s);
+    let gone = s.run("review.newComment", &json!({"text": "gone"})).unwrap()["id"].as_u64().unwrap() as u32;
+    body_end(&mut s);
+    s.run("review.newComment", &json!({"text": "kept"})).unwrap();
+    let mut rev = 0;
+    while let Some(b) = s.sync.as_mut().unwrap().next_send() {
+        rev += 1;
+        s.sync_receive(&Entry { rev, base: b.base, own: true, ops: b.ops }).unwrap();
+    }
+    let part = s.doc.comments[&gone].part;
+    let drop: Vec<WordOp> = serde_json::from_value(json!([{"t": "reg", "key": format!("part:{part}")}])).unwrap();
+    rev += 1;
+    s.sync_receive(&Entry { rev, base: rev - 1, own: false, ops: drop }).unwrap();
+    let (bytes, meta) = stored(&s);
+    let mut back = crate::io::open_bytes("room.docx", &bytes).unwrap();
+    assert!(wordcraft_collab::part_ids::restore(&mut back, &meta));
+    let parts = |d: &Document| d.comments.iter().map(|(i, c)| (*i, c.part)).collect::<Vec<_>>();
+    assert_eq!(parts(&back), parts(&s.doc), "comments keep their parts");
+    let notes = |d: &Document| {
+        let mut out = Vec::new();
+        for path in d.para_paths(wordcraft_doc::StoryRef::Body) {
+            for o in &d.para(wordcraft_doc::StoryRef::Body, &path).unwrap().objects {
+                if let wordcraft_doc::InlineObject::NoteRef { id, .. } = o {
+                    out.push(*id);
+                }
+            }
+        }
+        out
+    };
+    assert_eq!(notes(&back), notes(&s.doc), "the body's notes keep their numbers");
+    let first = |d: &Document, id: u32| d.plain_text(wordcraft_doc::StoryRef::Part(id)).trim_start().chars().next();
+    for id in notes(&s.doc) {
+        assert_eq!(first(&back, id), first(&s.doc, id), "note {id}");
+    }
+}
