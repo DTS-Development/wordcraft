@@ -149,18 +149,21 @@ fn by_index<T: DeserializeOwned>(st: &WordDoc, prefix: &str) -> Result<Vec<T>, S
 /// 레지스터만 남는데, 지우기가 이기므로(Word처럼 스레드째 지운다) 어느 참가자에게나 보이지 않게 한다.
 /// 답글은 본문에 표시가 없어(파트만 있다) 본문은 그대로다.
 fn orphans(parents: &BTreeMap<u32, Option<u32>>) -> BTreeSet<u32> {
-    let mut gone = BTreeSet::new();
-    loop {
-        let more: Vec<u32> = parents
-            .iter()
-            .filter(|(id, p)| !gone.contains(*id) && p.is_some_and(|p| !parents.contains_key(&p) || gone.contains(&p)))
-            .map(|(id, _)| *id)
-            .collect();
-        if more.is_empty() {
-            return gone;
+    // 부모가 없는 답글에서 시작해 그 자손을 모은다(한 번씩만 본다).
+    let mut kids: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for (id, p) in parents {
+        if let Some(p) = p {
+            kids.entry(*p).or_default().push(*id);
         }
-        gone.extend(more);
     }
+    let mut todo: Vec<u32> = parents.iter().filter(|(_, p)| p.is_some_and(|p| !parents.contains_key(&p))).map(|(id, _)| *id).collect();
+    let mut gone = BTreeSet::new();
+    while let Some(id) = todo.pop() {
+        if gone.insert(id) {
+            todo.extend(kids.get(&id).into_iter().flatten());
+        }
+    }
+    gone
 }
 
 fn without_orphans(mut comments: BTreeMap<u32, wordcraft_doc::Comment>) -> BTreeMap<u32, wordcraft_doc::Comment> {
