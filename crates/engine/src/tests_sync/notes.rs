@@ -112,6 +112,54 @@ fn a_remote_last_section_out_of_range_is_put_in_range() {
     assert_eq!(l.page_h, page_h, "the field that does not read keeps the document's value");
 }
 
+/// Many last-section keys no section field has, with one field that does not read: only the known fields are
+/// looked at (time grows with the number of keys, not its square), the junk changes nothing, and both agree.
+#[test]
+fn many_unknown_last_section_keys_are_passed_over() {
+    let init = start();
+    let (mut a, mut b) = (site(&init, 1), site(&init, 2));
+    let page_h = a.doc.last_section.page_h;
+    let time = |n: usize, s: &mut Session, rev: u64| {
+        let mut ops: Vec<WordOp> = (0..n).map(|i| serde_json::from_value(json!({"t": "reg", "key": format!("ls:junk{i}"), "v": 0})).unwrap()).collect();
+        ops.push(serde_json::from_value(json!({"t": "reg", "key": "ls:pageH", "v": "x"})).unwrap());
+        ops.push(serde_json::from_value(json!({"t": "reg", "key": "ls:landscape", "v": true})).unwrap());
+        let t = std::time::Instant::now();
+        s.sync_receive(&Entry { rev, base: rev - 1, own: false, ops }).unwrap();
+        t.elapsed()
+    };
+    let small = time(10_000, &mut a, 1);
+    let large = time(100_000, &mut b, 1);
+    eprintln!("10k keys {small:?}, 100k keys {large:?}");
+    // Squared, ten times the keys would take a hundred times as long; allow for noise well below that.
+    assert!(large < small * 40 + std::time::Duration::from_secs(2), "10k {small:?}, 100k {large:?}");
+    for s in [&a, &b] {
+        assert_eq!(s.doc.last_section.page_h, page_h, "the field that does not read keeps the document's value");
+        assert!(s.doc.last_section.landscape);
+    }
+}
+
+/// A middle section's settings arriving with one field that does not read: that field takes its default, the
+/// rest are kept, nobody's sync breaks.
+#[test]
+fn a_remote_middle_section_with_a_bad_field_still_reads() {
+    let init = start();
+    let (mut a, mut b) = (site(&init, 1), site(&init, 2));
+    let section = json!({"pageW": "x", "landscape": true, "columns": {"count": 900}, "junk": 1});
+    let op: WordOp =
+        serde_json::from_value(json!({"t": "text", "key": "body", "d": [{"insert": "a"}, {"insert": {"p": 1}, "attributes": {"$section": section}}]})).unwrap();
+    for s in [&mut a, &mut b] {
+        s.sync_receive(&Entry { rev: 1, base: 0, own: false, ops: vec![op.clone()] }).unwrap();
+    }
+    let sec = |s: &Session| s.doc.body.iter().find_map(|b| match &**b {
+        wordcraft_doc::Block::Para(p) => p.section.clone(),
+        _ => None,
+    });
+    let (sa, sb) = (sec(&a).expect("the section arrived"), sec(&b).unwrap());
+    assert_eq!(sa, sb);
+    let d = wordcraft_doc::section::SectionProps::default();
+    assert_eq!((sa.page_w, sa.landscape, sa.columns.count), (d.page_w, true, 45));
+}
+
 /// A section read from a file is already in range: putting it in range changes nothing.
 #[test]
 fn a_section_read_from_a_file_is_left_as_it_is() {

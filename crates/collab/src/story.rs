@@ -163,12 +163,15 @@ pub fn delta_to_blocks(d: &Delta, table: &mut dyn FnMut(u64) -> Result<Table, St
                         revs.to_index(&mut m);
                         cur.mark = serde_json::from_value(m).map_err(|e| StoryError::Bad(e.to_string()))?;
                     }
-                    if let Some(mut s) = section {
-                        revs.to_index(&mut s);
-                        let mut section: wordcraft_doc::section::SectionProps =
-                            serde_json::from_value(s).map_err(|e| StoryError::Bad(e.to_string()))?;
-                        // 원격 값은 파일이 담을 수 있는 범위로 맞춘다(마지막 구역 `ls:`와 같다).
-                        section.sanitize();
+                    if let Some(s) = section {
+                        // 마지막 구역 `ls:`와 같은 규칙: 모르는 필드는 버리고, 읽히지 않는 필드는 기본값을 두고, 파일이
+                        // 담을 수 있는 범위로 맞춘다(형식이 틀린 값 하나로 모두가 갈라지지 않게).
+                        let o = s.as_object().ok_or_else(|| StoryError::Bad("section is not an object".into()))?;
+                        let base = serde_json::to_value(wordcraft_doc::section::SectionProps::default()).map_err(|e| StoryError::Bad(e.to_string()))?;
+                        let section = crate::sections::read_section(base, o.iter().map(|(k, v)| (k.as_str(), v)), |mut v| {
+                            revs.to_index(&mut v);
+                            serde_json::from_value(v).map_err(|e| StoryError::Bad(e.to_string()))
+                        })?;
                         cur.section = Some(Box::new(section));
                     }
                     out.push(Arc::new(Block::Para(std::mem::replace(&mut cur, Paragraph::new()))));

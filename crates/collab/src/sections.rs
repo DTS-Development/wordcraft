@@ -34,6 +34,66 @@ fn val<T: Serialize>(v: &T) -> Value {
     serde_json::to_value(v).unwrap_or(Value::Null)
 }
 
+/// 구조체 `T`가 serde로 읽는 필드 이름(`rename_all`을 거친 이름). derive가 `deserialize_struct`에 넘기는 목록을
+/// 받아 두고 읽기는 그만둔다.
+fn struct_fields<'de, T: serde::Deserialize<'de>>() -> &'static [&'static str] {
+    use serde::de::{Error as _, Visitor};
+    type E = serde::de::value::Error;
+    struct Grab<'a>(&'a mut &'static [&'static str]);
+    impl<'de> serde::Deserializer<'de> for Grab<'_> {
+        type Error = E;
+        fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, E> {
+            Err(E::custom("not a struct"))
+        }
+        fn deserialize_struct<V: Visitor<'de>>(self, _: &'static str, fields: &'static [&'static str], _: V) -> Result<V::Value, E> {
+            *self.0 = fields;
+            Err(E::custom("names taken"))
+        }
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option unit
+            unit_struct newtype_struct seq tuple tuple_struct map enum identifier ignored_any
+        }
+    }
+    let mut names: &'static [&'static str] = &[];
+    let _ = T::deserialize(Grab(&mut names));
+    names
+}
+
+/// 원격에서 온 구역 필드(`fields`: 필드 이름 -> 값)를 `base`(구역 값) 위에 덮어 읽는다. [`SectionProps`]가 모르는
+/// 이름은 버리고(쓰레기 키가 아무리 많아도 필드 수만큼만 본다), 읽히지 않는 필드(형식이 틀린 값)는 그 필드만
+/// `base` 값을 둔다. 모두 같은 순서로 같은 규칙을 따르니 같아진다. 끝으로 파일이 담을 수 있는 범위로 맞춘다.
+///
+/// [`SectionProps`]: wordcraft_doc::section::SectionProps
+pub(crate) fn read_section<'a, E>(
+    base: Value,
+    fields: impl IntoIterator<Item = (&'a str, &'a Value)>,
+    read: impl Fn(Value) -> Result<wordcraft_doc::section::SectionProps, E>,
+) -> Result<wordcraft_doc::section::SectionProps, E> {
+    static NAMES: std::sync::OnceLock<&'static [&'static str]> = std::sync::OnceLock::new();
+    let names = NAMES.get_or_init(struct_fields::<wordcraft_doc::section::SectionProps>);
+    let known: Vec<(&str, &Value)> = fields.into_iter().filter(|(k, _)| names.contains(k)).collect();
+    let mut all = base.clone();
+    if let Value::Object(m) = &mut all {
+        m.extend(known.iter().map(|(k, x)| (k.to_string(), (*x).clone())));
+    }
+    let mut last = match read(all) {
+        Ok(l) => l,
+        Err(_) => {
+            let mut v = base;
+            for (k, x) in known {
+                let mut t = v.clone();
+                t[k] = x.clone();
+                if read(t.clone()).is_ok() {
+                    v = t;
+                }
+            }
+            read(v)?
+        }
+    };
+    last.sanitize();
+    Ok(last)
+}
+
 fn fields(prefix: &str, v: &impl Serialize, out: &mut BTreeMap<String, Value>) {
     if let Value::Object(m) = val(v) {
         for (k, x) in m {
@@ -332,38 +392,37 @@ pub fn project(st: &WordDoc, doc: &mut Document) -> Result<(), StoryError> {
     }
     // 마지막 구역: 상태에 필드가 있으면 덮는다(0.15 방의 상태에는 없을 수 있다: 그때는 문서 값 그대로).
     // 변경 추적 표지는 번호로 실려 있어, 위에서 정한 변경 추적 위치로 바꾼다.
-    let ls = st.reg_map(LS);
+    let ls: Vec<(&str, &Value)> =
+        st.reg.0.range::<str, _>((std::ops::Bound::Included(LS), std::ops::Bound::Unbounded)).take_while(|(k, _)| k.starts_with(LS)).map(|(k, x)| (&k[LS.len()..], x)).collect();
     if !ls.is_empty() {
         let revs = crate::revs::Revs::of_doc(doc);
-        let read = |mut v: Value| {
-            revs.to_index(&mut v);
-            parse::<wordcraft_doc::section::SectionProps>(v)
-        };
         let mut v = val(&doc.last_section);
         revs.to_ids(&mut v);
-        let mut all = v.clone();
-        if let Value::Object(m) = &mut all {
-            m.extend(ls.clone());
-        }
-        // 읽히지 않는 필드(형식이 틀린 값)는 그 필드만 문서 값을 둔다: 모두 같은 순서로 같은 규칙을 따르니 같아진다.
-        let mut last = match read(all) {
-            Ok(l) => l,
-            Err(_) => {
-                for (k, x) in ls {
-                    let mut t = v.clone();
-                    t[k.as_str()] = x;
-                    if read(t.clone()).is_ok() {
-                        v = t;
-                    }
-                }
-                read(v)?
-            }
-        };
-        // 원격 값은 파일이 담을 수 있는 범위로 맞춘다(문서에서 온 값은 그대로다).
-        last.sanitize();
+        // 합친 값 전체를 파일이 담을 수 있는 범위로 맞춘다(docx에서 읽은 값은 이미 범위 안이라 그대로다. 범위 밖
+        // 값을 가진 다른 형식의 문서는 여기서 바뀌고, 모두 같은 값이 된다).
+        let last = read_section(v, ls, |mut v| {
+            revs.to_index(&mut v);
+            parse::<wordcraft_doc::section::SectionProps>(v)
+        })?;
         if last != doc.last_section {
             doc.last_section = last;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The names serde reads for a section, renamed and with the fields left out when default.
+    #[test]
+    fn the_section_field_names_are_all_there() {
+        let names = struct_fields::<wordcraft_doc::section::SectionProps>();
+        for n in ["pageW", "marginTop", "headers", "columns", "pageNumSet", "formProt", "textDirection", "fmtChange", "footnotePr", "endnotePr", "docGrid"] {
+            assert!(names.contains(&n), "{n} in {names:?}");
+        }
+        let full = val(&wordcraft_doc::section::SectionProps::default());
+        assert!(full.as_object().unwrap().keys().all(|k| names.contains(&k.as_str())));
+    }
 }
