@@ -177,8 +177,10 @@ pub fn overlay(st: &mut WordDoc, hidden: &Value) -> Result<usize, String> {
     Ok(count)
 }
 
-/// 같은 단락을 몇 번까지 어긋나게 볼지(Myers D 한도). 넘으면 가운데를 한 덩어리로 맞춘다.
-const MAX_PARA_EDITS: usize = 2_000;
+/// 같은 단락을 몇 번까지 어긋나게 볼지(Myers D 한도). 넘으면 가운데를 한 덩어리로 맞춘다. trace가 D²에 비례하니
+/// (500이면 약 25만 칸) 작게 둔다: 단락이 이보다 많이 다르면 patch가 어차피 커서 단락으로 맞춰 얻는 것이 작고,
+/// wasm에서는 한 번 늘린 메모리가 줄지 않는다.
+const MAX_PARA_EDITS: usize = 500;
 
 /// 단락 표시 embed(`{"p": ..}`)로 끝나는 op 묶음으로 나눈다(마지막 묶음은 표시 없이 끝날 수 있다).
 fn paragraphs(d: &Delta) -> Vec<&[Op]> {
