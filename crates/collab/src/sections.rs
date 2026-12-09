@@ -2,7 +2,8 @@
 //!
 //! 키: `sty:<id>`(스타일, `sty:$d`는 문서 기본값), `abs:<id>`·`num:<id>`(번호 정의), `cm:<id>`(주석),
 //! `set:<필드>`·`core:<필드>`(설정·문서 속성, 필드마다 따로), `rv:<20자리 번호>`(변경 추적, 번호는 서버가 빌려 준 id),
-//! `src:`·`cp:`(위치 번호로 늘어놓는 목록).
+//! `src:`·`cp:`(위치 번호로 늘어놓는 목록), `ls:<필드>`(문서 마지막 구역: 머리글·바닥글 연결, 쪽 설정 등. 필드마다 따로,
+//! 변경 추적 표지는 번호로).
 //! 같은 키를 동시에 고치면 서버 순서가 뒤인 쪽이 이긴다(키별 LWW). 목록은 번호가 키라서 한가운데 삽입·삭제가
 //! 동시에 일어나면 뒤쪽 항목이 한쪽 값으로 정리된다(수렴은 한다).
 
@@ -21,7 +22,8 @@ use crate::state::{WordDoc, WordOp};
 use crate::story::StoryError;
 
 /// 이 접두사로 시작하는 레지스터 키는 이 모듈 몫이다.
-pub const PREFIXES: [&str; 8] = ["sty:", "abs:", "num:", "cm:", "set:", "core:", "rv:", "src:"];
+pub const PREFIXES: [&str; 9] = ["sty:", "abs:", "num:", "cm:", "set:", "core:", "rv:", "src:", LS];
+const LS: &str = "ls:";
 const CP: &str = "cp:";
 
 pub fn is_section_key(key: &str) -> bool {
@@ -72,6 +74,9 @@ fn maps(doc: &Document, revs: &Revs) -> BTreeMap<String, Value> {
     }
     listed("src:", &doc.sources, &mut m);
     listed(CP, &doc.custom_props, &mut m);
+    let mut ls = val(&doc.last_section);
+    revs.to_ids(&mut ls);
+    fields(LS, &ls, &mut m);
     m
 }
 
@@ -86,7 +91,8 @@ pub fn diff(before: &Document, after: &Document, full: bool, (rb, ra): (&Revs, &
         && before.core == after.core
         && before.revisions == after.revisions
         && before.sources == after.sources
-        && before.custom_props == after.custom_props;
+        && before.custom_props == after.custom_props
+        && before.last_section == after.last_section;
     if same {
         return;
     }
@@ -317,6 +323,22 @@ pub fn project(st: &WordDoc, doc: &mut Document) -> Result<(), StoryError> {
     let props = by_index(st, CP)?;
     if props != doc.custom_props {
         doc.custom_props = props;
+    }
+    // 마지막 구역: 상태에 필드가 있으면 덮는다(0.15 방의 상태에는 없을 수 있다: 그때는 문서 값 그대로).
+    // 변경 추적 표지는 번호로 실려 있어, 위에서 정한 변경 추적 위치로 바꾼다.
+    let ls = st.reg_map(LS);
+    if !ls.is_empty() {
+        let revs = crate::revs::Revs::of_doc(doc);
+        let mut v = val(&doc.last_section);
+        revs.to_ids(&mut v);
+        if let Value::Object(m) = &mut v {
+            m.extend(ls);
+        }
+        revs.to_index(&mut v);
+        let last: wordcraft_doc::section::SectionProps = parse(v)?;
+        if last != doc.last_section {
+            doc.last_section = last;
+        }
     }
     Ok(())
 }
