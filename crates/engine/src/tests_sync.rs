@@ -2,6 +2,7 @@
 //! tables, Undo/Redo), a server in the middle orders and delays the ops, and every document ends up equal.
 
 mod comments;
+mod notes;
 mod snapshot;
 
 use std::collections::VecDeque;
@@ -115,17 +116,28 @@ fn confirmed(s: &Session) -> Document {
 
 /// `s` reopened from the snapshot `doc` at `rev`, as a late joiner (`reset` false, its id lease kept)
 /// or as the host's reload of the same session (`reset` true).
-fn reopen(s: &mut Session, doc: Document, rev: u64, reset: bool) {
+/// `hidden`: the snapshot's hidden state (`meta.hidden`), laid on as the host does.
+fn reopen(s: &mut Session, doc: Document, rev: u64, reset: bool, hidden: Option<&Value>) {
     if reset {
         s.set_document(doc);
         let old = s.sync_old.take().unwrap();
-        s.sync_reset(old, rev, None).unwrap();
+        let (_, refused) = s.sync_reset_with(old, rev, None, hidden).unwrap();
+        assert_eq!(refused, None);
     } else {
         let ids = s.sync.take().unwrap().ids;
         *s = Session::new(doc);
         s.enable_sync(rev, 0).unwrap();
+        if let Some(h) = hidden {
+            s.add_sync_hidden(h).unwrap();
+        }
         s.sync.as_mut().unwrap().ids = ids;
     }
+}
+
+/// The hidden state the host stores beside the snapshot `doc` of `s` (`meta.hidden`).
+fn hidden_of(s: &Session, doc: &Document) -> Option<Value> {
+    let visible = wordcraft_collab::state_of(doc).unwrap();
+    wordcraft_collab::hidden::hidden_meta(s.sync.as_ref().unwrap().confirmed_state(), &visible, &mut Vec::new())
 }
 
 /// The sites after `steps` random commands (`command`) passed on in a random order, all received.
@@ -173,7 +185,15 @@ fn run_with(seed: u64, sites: usize, steps: usize, command: fn(&mut Rng, &mut Se
                     if std::env::var("DBG").is_ok() {
                         eprintln!("  reopen at rev {rev} (reset {reset})");
                     }
-                    reopen(&mut ss[c], doc, rev, reset);
+                    let hidden = hidden_of(&ss[c], &doc);
+                    let before = ss[c].sync.as_ref().unwrap().confirmed_state().clone();
+                    reopen(&mut ss[c], doc, rev, reset, hidden.as_ref());
+                    // 저장본과 숨은 state로 다시 만든 확정 state는 닫기 전과 같다(다르면 여기서 바로 드러난다).
+                    let after = ss[c].sync.as_ref().unwrap().confirmed_state();
+                    // 빈 글은 없는 글과 같다.
+                    let texts = |st: &wordcraft_collab::WordDoc| st.text.0.iter().filter(|(_, d)| !d.is_empty()).map(|(k, d)| (k.clone(), d.clone())).collect::<Vec<_>>();
+                    assert_eq!(texts(after), texts(&before), "seed {seed} site {c}: text after reopening");
+                    assert_eq!(after.reg, before.reg, "seed {seed} site {c}: registers after reopening");
                     ss[c].sync.as_mut().unwrap().welcome_floor(0);
                     for e in &entries[..rev as usize] {
                         ss[c].sync_receive(&Entry { own: false, ..e.clone() }).unwrap_or_else(|x| panic!("seed {seed}: replay {x}"));

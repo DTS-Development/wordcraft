@@ -316,11 +316,15 @@ impl WordApp {
         let Reset { rev, floor, ids, meta } = r;
         // The read file renumbered its parts: put the room's ids back before the state is built from it.
         self.session.restore_snapshot_meta(&meta);
+        let hidden = meta.get("hidden");
         let result = match self.session.sync_old.take() {
             Some(old) => self
                 .session
-                .sync_reset(old, rev, ids.as_deref())
-                .map(|lost| {
+                .sync_reset_with(old, rev, ids.as_deref(), hidden)
+                .map(|(lost, refused)| {
+                    if let Some(why) = refused {
+                        log::warn!("sync reset: the snapshot's hidden state was not laid on: {why}");
+                    }
                     if lost > 0 {
                         log::warn!("sync reset: {lost} unconfirmed edit(s) could not be kept");
                         self.status(crate::i18n::fmt(tl!("{lost} edit(s) could not be kept while catching up with the server."), &[("lost", &lost.to_string())]));
@@ -330,7 +334,12 @@ impl WordApp {
             None => match ids.as_deref() {
                 Some(t) => self.session.enable_sync_with_ids(rev, 0, t),
                 None => self.session.enable_sync(rev, 0),
-            },
+            }
+            .map(|()| {
+                if let Some(Err(why)) = hidden.map(|h| self.session.add_sync_hidden(h)) {
+                    log::warn!("sync start: the snapshot's hidden state was not laid on: {why}");
+                }
+            }),
         };
         match result {
             Ok(()) => {
@@ -467,6 +476,18 @@ impl WordApp {
             // `rev`: the confirmed revision these bytes hold (made in one go, so no change slips in between).
             let mut meta = wordcraft_collab::part_ids::snapshot_meta(&doc);
             meta["ids"] = json!(ids);
+            // What the document does not show (hidden replies, text left in a deleted part) goes beside it, so one who
+            // joins from these bytes holds the room's state; too large for the meta, it is left out as before.
+            let visible = wordcraft_collab::state_with_ids(&doc, &ids)?;
+            let mut skipped = Vec::new();
+            if let Some(hidden) = wordcraft_collab::hidden::hidden_meta(sync.confirmed_state(), &visible, &mut skipped)
+                && !wordcraft_collab::hidden::attach(&mut meta, hidden, wordcraft_collab::hidden::META_LIMIT)
+            {
+                log::warn!("sync snapshot: hidden state left out of the meta (over the size limit)");
+            }
+            if !skipped.is_empty() {
+                log::warn!("sync snapshot: {} hidden key(s) not carried: {:?}", skipped.len(), &skipped[..skipped.len().min(5)]);
+            }
             Ok((name, bytes, meta, sync.rev()))
         })();
         Some(made)

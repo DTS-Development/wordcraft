@@ -154,7 +154,7 @@ fn a_reply_hidden_by_a_delete_comes_back_for_one_who_reopened_from_the_snapshot(
             exchange(&mut a, &mut b, first, &mut rev);
             assert!(comments(&a).is_empty());
             let doc = snapshot(&a);
-            reopen(&mut a, doc, rev, reset);
+            reopen(&mut a, doc, rev, reset, None);
             b.run("edit.undo", &json!({})).unwrap();
             exchange_all(&mut [&mut a, &mut b], &mut rev);
             let what = format!("first {first} reset {reset}");
@@ -232,13 +232,12 @@ fn comment_seed_484_converges() {
     comment_seed(484);
 }
 
-/// Known failures (fix pending): one who reopened from the snapshot does not have the state the
-/// document does not show (a hidden reply's register, text left in a part without a register).
-/// When that state comes back by a path other than my own undo (another's edit racing the delete,
-/// a later change against the left text), that person diverges. 618, 729: comments differ; 1029:
-/// a change against left text; 1123: the body differs. None fail without the reopening step.
+/// One who reopened from the snapshot did not have the state the document does not show (a hidden
+/// reply's register, text left in a part without a register) and diverged when that state came back
+/// by another path than my own undo: another's edit racing the delete (618, 729), a change against
+/// the left text (1029); or the body ended without its paragraph mark, which the shown document adds
+/// back (1123). The snapshot's `meta.hidden` now carries it.
 #[test]
-#[ignore = "알려진 실패: 저장본으로 다시 연 참가자가 보이지 않는 state를 몰라 갈라진다(comments-016.md word 절, (나) 결정 대기)"]
 fn comment_seeds_after_reopening_converge() {
     for seed in [618, 729, 1029, 1123] {
         comment_seed(seed);

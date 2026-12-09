@@ -328,6 +328,12 @@ impl WordSync {
     /// 새 저장본(`rev`)으로 다시 열었다. 버려진 미확정 편집 중 글 op는 새 문서 위에 다시 얹는다
     /// (옛 확정본 -> 새 저장본의 변경에 대해 변환). 표·키 맵 편집은 id가 달라져 얹지 못하고 개수를 돌려준다.
     pub fn reset(&mut self, new_doc: &mut Document, rev: u64, table: Option<&[u64]>) -> Result<usize, SyncError> {
+        self.reset_with(new_doc, rev, table, None).map(|(lost, _)| lost)
+    }
+
+    /// [`Self::reset`]에 저장본 meta의 `hidden`(보이지 않는 state, [`crate::hidden`])을 함께 덮는다. 미확정 편집은
+    /// 덮은 뒤에 다시 얹는다. 둘째 값: `hidden`을 덮지 못했으면 그 까닭(그때는 `hidden` 없이 이어 간다).
+    pub fn reset_with(&mut self, new_doc: &mut Document, rev: u64, table: Option<&[u64]>, hidden: Option<&serde_json::Value>) -> Result<(usize, Option<String>), SyncError> {
         let old_confirmed = std::mem::take(&mut self.confirmed);
         let pending = self.client.reset(rev);
         let mut old_doc = Document::default();
@@ -339,6 +345,8 @@ impl WordSync {
             None => state_of(new_doc),
         }
         .map_err(SyncError::Diverged)?;
+        let mut st = st;
+        let refused = hidden.and_then(|h| crate::hidden::overlay(&mut st, h).err());
         self.confirmed = st.clone();
         self.local = st;
         let text = |ops: &[WordOp]| -> Vec<WordOp> {
@@ -360,7 +368,17 @@ impl WordSync {
         }
         sync_document(&self.local, new_doc).map_err(|e| SyncError::Diverged(e.to_string()))?;
         self.client.local_edit(applied);
-        Ok(lost)
+        Ok((lost, refused))
+    }
+
+    /// 방금 연(미확정 편집이 없는) 동기화에 저장본 meta의 `hidden`을 덮는다([`crate::hidden::overlay`]).
+    pub fn add_hidden(&mut self, hidden: &serde_json::Value) -> Result<usize, String> {
+        if self.has_pending() {
+            return Err("미확정 편집이 있다".into());
+        }
+        let n = crate::hidden::overlay(&mut self.confirmed, hidden)?;
+        self.local = self.confirmed.clone();
+        Ok(n)
     }
 }
 

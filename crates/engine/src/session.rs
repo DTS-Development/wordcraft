@@ -1208,6 +1208,11 @@ impl Session {
         Ok(())
     }
 
+    /// The snapshot's hidden state (`meta.hidden`) laid on the sync just started from it.
+    pub fn add_sync_hidden(&mut self, hidden: &serde_json::Value) -> Result<usize, String> {
+        self.sync.as_mut().ok_or("not syncing")?.add_hidden(hidden)
+    }
+
     /// A change the server confirmed arrives (mine or someone else's). Others' edits land in the
     /// document without an undo step or the dirty flag; my undo and redo lists are carried over them.
     pub fn sync_receive(&mut self, e: &wordcraft_collab::Entry) -> Result<bool, wordcraft_collab::SyncError> {
@@ -1252,15 +1257,27 @@ impl Session {
     }
     /// The host reloaded the document at a new saved revision `rev`: the earlier sync state moves
     /// onto it, its unconfirmed text edits laid over the new document. Returns how many edits could not be.
-    pub fn sync_reset(&mut self, mut old: wordcraft_collab::WordSync, rev: u64, table: Option<&[u64]>) -> Result<usize, wordcraft_collab::SyncError> {
-        let lost = old.reset(&mut self.doc, rev, table)?;
+    pub fn sync_reset(&mut self, old: wordcraft_collab::WordSync, rev: u64, table: Option<&[u64]>) -> Result<usize, wordcraft_collab::SyncError> {
+        self.sync_reset_with(old, rev, table, None).map(|(lost, _)| lost)
+    }
+
+    /// [`Self::sync_reset`] with the snapshot's hidden state (`meta.hidden`, [`wordcraft_collab::hidden`]);
+    /// the second value says why it was not laid on, if it was not.
+    pub fn sync_reset_with(
+        &mut self,
+        mut old: wordcraft_collab::WordSync,
+        rev: u64,
+        table: Option<&[u64]>,
+        hidden: Option<&serde_json::Value>,
+    ) -> Result<(usize, Option<String>), wordcraft_collab::SyncError> {
+        let (lost, refused) = old.reset_with(&mut self.doc, rev, table, hidden)?;
         old.attach(&mut self.doc);
         self.sync = Some(old);
         self.sync_old = None;
         self.rev = self.rev.wrapping_add(1);
         self.clamp_selection();
         self.relayout();
-        Ok(lost)
+        Ok((lost, refused))
     }
 
     /// Drop history (after open / new).
