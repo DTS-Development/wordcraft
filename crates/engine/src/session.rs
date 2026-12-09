@@ -1221,8 +1221,14 @@ impl Session {
             // and no hidden state (as before).
             let read_back = (|| {
                 let (mut back, _) = crate::io::open_bytes_with(name, &bytes, password)?;
-                if !wordcraft_collab::part_ids::restore(&mut back, &meta) && meta.get("parts").is_some() {
-                    log::warn!("sync snapshot: the saved file's parts do not match the meta's part ids");
+                // The file may drop a reference (a note reference inside a note): then the parts are paired by
+                // kind and text instead, so one who joins still gets the room's numbers (the hidden state mends
+                // what a wrong pair leaves) rather than new ones that every later edit of a part would trip on.
+                if !wordcraft_collab::part_ids::restore(&mut back, &meta) {
+                    meta["parts"] = serde_json::json!(wordcraft_collab::part_ids::paired_parts(&doc, &back));
+                    if !wordcraft_collab::part_ids::restore(&mut back, &meta) {
+                        log::warn!("sync snapshot: the saved file's parts do not match the meta's part ids");
+                    }
                 }
                 let ids = wordcraft_collab::id_table(live, &back)?;
                 let visible = wordcraft_collab::state_with_ids(&back, &ids)?;

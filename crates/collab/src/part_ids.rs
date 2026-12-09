@@ -14,18 +14,20 @@ use wordcraft_doc::{Block, Document, InlineObject, StoryRef};
 fn order(doc: &Document) -> Vec<u32> {
     let mut out: Vec<u32> = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut add = |id: u32, out: &mut Vec<u32>| {
-        if doc.parts.contains_key(&id) && seen.insert(id) {
+    let mut add = |id: u32, out: &mut Vec<u32>, any: bool| {
+        if (any || doc.parts.contains_key(&id)) && seen.insert(id) {
             out.push(id);
         }
     };
+    // 주석의 part는 문서에 없어도 센다: 주석은 빈 주석으로 저장되고 다시 읽으면 새 part를 받으므로(동시 편집으로
+    // 주석의 part 레지스터만 지워진 경우), 그 part도 저장 때의 번호로 되돌려야 참조 수가 맞는다.
     for c in doc.comments.values() {
-        add(c.part, &mut out);
+        add(c.part, &mut out, true);
     }
     for (_, s) in doc.sections() {
         for h in [s.headers, s.footers] {
             for id in [h.default, h.first, h.even].into_iter().flatten() {
-                add(id, &mut out);
+                add(id, &mut out, false);
             }
         }
     }
@@ -54,7 +56,7 @@ fn order(doc: &Document) -> Vec<u32> {
             found.extend(doc.parts.get(&id).and_then(|p| p.body.next));
         }
         for id in found {
-            add(id, &mut out);
+            add(id, &mut out, false);
         }
     }
     out
@@ -95,6 +97,29 @@ pub fn restore(doc: &mut Document, meta: &Value) -> bool {
     }
     remap(doc, &map);
     true
+}
+
+/// [`restore`]가 참조 수가 맞지 않아 실패할 때(파일이 담지 못하는 참조: 각주 안 각주 참조 등) 저장하는 쪽이 쓰는
+/// 대체 `parts`: 다시 읽은 문서 `back`의 참조 순서마다 저장한 문서 `saved`의 part를 종류·글이 같은 것, 없으면 종류가
+/// 같은 것 순으로 하나씩 짝짓고, 짝이 없으면 `saved`에 없는 번호를 준다. 이 목록은 `back`의 참조 순서와 길이가
+/// 같으니 같은 바이트를 읽은 참가자에게서 [`restore`]가 성공한다. 짝이 틀려도 남은 차이는 숨은 state patch가
+/// 맞춘다(patch가 클 뿐 결과는 같다).
+pub fn paired_parts(saved: &Document, back: &Document) -> Vec<u32> {
+    let text = |d: &Document, id: u32| d.plain_text(StoryRef::Part(id));
+    let mut free: Vec<(u32, wordcraft_doc::PartKind, String)> = saved.parts.iter().map(|(id, p)| (*id, p.kind, text(saved, *id))).collect();
+    let mut spare = (1..=u32::MAX).rev().filter(|n| !saved.parts.contains_key(n));
+    order(back)
+        .into_iter()
+        .map(|id| {
+            let kind = back.parts[&id].kind;
+            let t = text(back, id);
+            let at = free.iter().position(|(_, k, x)| *k == kind && *x == t).or_else(|| free.iter().position(|(_, k, _)| *k == kind));
+            match at {
+                Some(i) => free.swap_remove(i).0,
+                None => spare.next().unwrap_or(id),
+            }
+        })
+        .collect()
 }
 
 /// part id를 참조하는 모든 자리와 `parts`의 키를 `map`대로 바꾼다.

@@ -193,3 +193,74 @@ fn an_unconfirmed_edit_lands_in_place_over_the_hidden_state() {
     assert!(!text.contains("paragraphX"), "the edit is not one place early: {text:?}");
     assert!(text.trim_end().ends_with('X'), "{text:?}");
 }
+
+/// A comment whose text part the room has dropped (its `part:` register deleted while the comment stays) is saved
+/// as an empty comment and read back with a new part. The part ids still come back, so one who joins from the file
+/// has the room's numbers and the hidden state stays small (it does not have to carry every part).
+#[test]
+fn a_comment_without_its_part_keeps_the_part_ids_on_reload() {
+    let init = start();
+    let mut s = site(&init, 1);
+    s.run("caret.docStart", &json!({})).unwrap();
+    s.run("review.newComment", &json!({"text": "kept"})).unwrap();
+    s.run("caret.docEnd", &json!({})).unwrap();
+    let gone = s.run("review.newComment", &json!({"text": "gone"})).unwrap()["id"].as_u64().unwrap() as u32;
+    let part = s.doc.comments[&gone].part;
+    let mut rev = 0;
+    while let Some(b) = s.sync.as_mut().unwrap().next_send() {
+        rev += 1;
+        s.sync_receive(&Entry { rev, base: b.base, own: true, ops: b.ops }).unwrap();
+    }
+    // Another drops the part's register (as a concurrent delete can leave it).
+    let drop: Vec<WordOp> = serde_json::from_value(json!([{"t": "reg", "key": format!("part:{part}")}])).unwrap();
+    rev += 1;
+    s.sync_receive(&Entry { rev, base: rev - 1, own: false, ops: drop }).unwrap();
+    assert!(s.doc.comments.contains_key(&gone) && !s.doc.parts.contains_key(&part));
+    let (bytes, meta) = stored(&s);
+    let mut back = crate::io::open_bytes("room.docx", &bytes).unwrap();
+    assert!(wordcraft_collab::part_ids::restore(&mut back, &meta), "part ids come back: {}", meta["parts"]);
+    assert_eq!(back.comments[&gone].part, part);
+    let kept = s.doc.comments.iter().find(|(i, _)| **i != gone).unwrap().1.part;
+    assert!(back.parts.contains_key(&kept));
+    // The hidden state only takes the dropped part away again; the other part is not in it.
+    let hidden = &meta["hidden"];
+    assert!(hidden["text"].get(format!("part:{kept}")).is_none(), "{hidden}");
+}
+
+/// A note reference the file does not keep (one inside a note): the reference count read back differs from the
+/// saved one, so the parts are paired by kind and text instead. One who joins from the file still has the room's
+/// part numbers, and the hidden state mends the rest.
+#[test]
+fn a_note_reference_the_file_drops_keeps_the_part_ids_on_reload() {
+    let init = start();
+    let mut s = site(&init, 1);
+    s.run("caret.docStart", &json!({})).unwrap();
+    s.run("references.footnote", &json!({"text": "outer"})).unwrap();
+    s.run("references.footnote", &json!({"text": "inner"})).unwrap();
+    let in_note = s.doc.parts.keys().any(|id| {
+        s.doc.para_paths(wordcraft_doc::StoryRef::Part(*id)).iter().any(|p| {
+            s.doc.para(wordcraft_doc::StoryRef::Part(*id), p).is_some_and(|p| p.objects.iter().any(|o| matches!(o, wordcraft_doc::InlineObject::NoteRef { .. })))
+        })
+    });
+    assert!(in_note, "a note reference inside a note");
+    let mut rev = 0;
+    while let Some(b) = s.sync.as_mut().unwrap().next_send() {
+        rev += 1;
+        s.sync_receive(&Entry { rev, base: b.base, own: true, ops: b.ops }).unwrap();
+    }
+    let (bytes, meta) = stored(&s);
+    let mut back = crate::io::open_bytes("room.docx", &bytes).unwrap();
+    assert!(wordcraft_collab::part_ids::restore(&mut back, &meta), "part ids come back: {}", meta["parts"]);
+    // The parts the file still points at have the room's numbers (the inner note, which nothing in the file points
+    // at any more, is put back by the hidden state).
+    let refs: Vec<u32> = serde_json::from_value(meta["parts"].clone()).unwrap();
+    assert!(!refs.is_empty() && refs.iter().all(|id| s.doc.parts.contains_key(id) && back.parts.contains_key(id)), "{refs:?}");
+    // Joining from it gives the room's state.
+    let before = s.sync.as_ref().unwrap().confirmed_state().clone();
+    reopen(&mut s, rev, false, true);
+    let after = s.sync.as_ref().unwrap().confirmed_state();
+    let texts = |st: &wordcraft_collab::WordDoc| st.text.0.iter().filter(|(_, d)| !d.is_empty()).map(|(k, d)| (k.clone(), d.clone())).collect::<Vec<_>>();
+    assert_eq!(texts(after), texts(&before));
+    assert_eq!(after.reg, before.reg);
+}
+

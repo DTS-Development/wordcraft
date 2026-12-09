@@ -104,7 +104,12 @@ fn exchange_all(ss: &mut [&mut Session], rev: &mut u64) {
 /// What the host stores for the room ([`Session::sync_snapshot`]): the confirmed document's bytes and `meta`.
 fn stored(s: &Session) -> (Vec<u8>, Value) {
     let opts = crate::cmd::file::export_options(s, &json!({}));
-    s.sync_snapshot("room.docx", &opts).unwrap().unwrap()
+    let (bytes, meta) = s.sync_snapshot("room.docx", &opts).unwrap().unwrap();
+    // The part ids always come back: one who joins never has new part numbers (every later edit of a part would
+    // trip on them, and the hidden state would have to carry every part).
+    let mut back = crate::io::open_bytes("room.docx", &bytes).unwrap();
+    assert!(wordcraft_collab::part_ids::restore(&mut back, &meta), "part ids do not come back: {}", meta["parts"]);
+    (bytes, meta)
 }
 
 /// `s` reopened at `rev` from the snapshot the host stores for it (its bytes and `meta`), as a late joiner
