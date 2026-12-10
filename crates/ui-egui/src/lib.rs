@@ -698,7 +698,9 @@ pub struct WordApp {
     /// Their drawn figures, made again only when the document, layout or list changes.
     pub(crate) remote_figures: remote_cursors::FigureCache,
     /// The selection last handed to [`Services::on_cursor`] (`None`: none, or cleared).
-    cursor_sent: Option<wordcraft_engine::Selection>,
+    /// The place last told to the host, and whether unconfirmed edits were then waiting (sent again once they
+    /// are confirmed, so others stop holding the place still).
+    cursor_sent: Option<(wordcraft_engine::Selection, bool)>,
     /// The file dialog the host is showing, and what its answer is for ([`file_dialogs`]).
     file_dialog: Option<file_dialogs::PendingDialog>,
     /// The built-in file browser, when it is open, and the folder it showed last (#576).
@@ -2325,9 +2327,13 @@ impl WordApp {
         if !self.host_document_ready() || !self.canvas.ime_preedit.is_empty() {
             return;
         }
+        let at = self.session.sync.as_ref().map(|s| remote_cursors::At { rev: s.rev(), ahead: s.has_pending() });
+        let ahead = at.is_some_and(|a| a.ahead);
         // Compared as it is: the JSON is built only for a place that changed.
-        if self.cursor_sent.as_ref() != Some(&self.session.sel) && f(Some(&remote_cursors::pos_json(&self.session.sel.anchor, &self.session.sel.focus))) {
-            self.cursor_sent = Some(self.session.sel.clone());
+        if self.cursor_sent.as_ref().is_none_or(|(sel, was)| *sel != self.session.sel || *was != ahead)
+            && f(Some(&remote_cursors::pos_json(&self.session.sel.anchor, &self.session.sel.focus, at)))
+        {
+            self.cursor_sent = Some((self.session.sel.clone(), ahead));
         }
     }
 
@@ -7933,6 +7939,7 @@ mod tests {
             view: false,
             anchor: a.session.sel.anchor.clone(),
             head: a.session.sel.focus.clone(),
+            at: None,
         });
         a.clear_cursor();
         assert!(a.remote_cursors.is_empty());

@@ -7,6 +7,7 @@
 //! `wordcraft:open` (`{ type: "open", sync }`). To the host: `collab-changed`, `collab-id-lease`, `collab-resync`.
 
 use crate::WordApp;
+use crate::remote_cursors::At;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use wordcraft_collab::{Entry, WordOp};
@@ -357,16 +358,7 @@ impl WordApp {
 
     fn apply_changes(&mut self, m: &Value) {
         let Some(changes) = m.get("changes").and_then(Value::as_array) else { return };
-        // The others' places move with the edits too (the caret and selection do inside the session).
-        self.session.sync_track = self.remote_cursors.iter().flat_map(|c| [c.anchor.clone(), c.head.clone()]).collect();
         self.apply_each(changes);
-        let moved = std::mem::take(&mut self.session.sync_track);
-        if moved.len() == self.remote_cursors.len() * 2 {
-            for (c, p) in self.remote_cursors.iter_mut().zip(moved.chunks(2)) {
-                c.anchor = p[0].clone();
-                c.head = p[1].clone();
-            }
-        }
         if let (Some(f), Some(sync)) = (m.get("floor").and_then(Value::as_u64), self.session.sync.as_mut()) {
             sync.set_floor(f);
         }
@@ -381,7 +373,19 @@ impl WordApp {
             };
             let entry = Entry { rev, base: c.get("baseRev").and_then(Value::as_u64).unwrap_or(0), own: c.get("own").and_then(Value::as_bool) == Some(true), ops };
             let own = entry.own;
-            if let Err(e) = self.session.sync_receive(&entry) {
+            // The others' places move with the edits too (the caret and selection do inside the session), each
+            // only with the edits it does not count yet.
+            let moved: Vec<usize> = (0..self.remote_cursors.len()).filter(|&i| At::moved_by(self.remote_cursors[i].at, rev)).collect();
+            self.session.sync_track = moved.iter().flat_map(|&i| [self.remote_cursors[i].anchor.clone(), self.remote_cursors[i].head.clone()]).collect();
+            let received = self.session.sync_receive(&entry);
+            let places = std::mem::take(&mut self.session.sync_track);
+            if places.len() == moved.len() * 2 {
+                for (&i, p) in moved.iter().zip(places.chunks(2)) {
+                    self.remote_cursors[i].anchor = p[0].clone();
+                    self.remote_cursors[i].head = p[1].clone();
+                }
+            }
+            if let Err(e) = received {
                 return self.resync(&e.to_string());
             }
             if own {
@@ -1229,5 +1233,86 @@ mod tests {
         let ko = crate::i18n::fmt(tl!("{lost} edit(s) could not be kept while catching up with the server."), &[("lost", "2")]);
         crate::i18n::set_current(crate::i18n::Lang::EN);
         assert!(ko.contains("다시 맞추는"), "{ko}");
+    }
+
+    /// Bob's edits reach Alice as the server orders them (`rev`), with Bob's lease for new ids.
+    fn relay(from: &mut WordApp, to: &mut WordApp, rev: &mut u64) {
+        from.pump_sync();
+        for sent in changed(from) {
+            *rev += 1;
+            let change = |own: bool| json!({ "rev": *rev, "baseRev": sent["baseRev"], "own": own, "seq": sent["seq"], "data": sent["data"] });
+            from.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-apply", "changes": [change(true)], "floor": 0 }));
+            to.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-apply", "changes": [change(false)], "floor": 0 }));
+            from.pump_sync();
+            to.pump_sync();
+        }
+    }
+
+    /// Bob's place as Alice gets it from the host (`collab-cursors`), from what Bob's page reported.
+    fn place_of(bob: &mut WordApp) -> Value {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let keep = sent.clone();
+        bob.services.on_cursor = Some(Box::new(move |pos| {
+            *keep.borrow_mut() = pos.cloned();
+            true
+        }));
+        bob.cursor_sent = None;
+        bob.report_cursor();
+        bob.services.on_cursor = None;
+        let pos = sent.borrow_mut().take().expect("bob reports a place");
+        json!({ "cursors": [{ "conn": 2, "user": "bob", "name": "Bob", "color": "#cc0000", "region": "doc", "pos": pos }] })
+    }
+
+    /// Bob's place reflects his own edit already: when it reaches Alice before the edit does (places go straight
+    /// through the host, changes wait for the server's order), the edit must not move it a second time. Typed at
+    /// the end of a line, a second move put it at the start of the next line until Bob moved again.
+    #[test]
+    fn a_place_that_overtakes_its_own_edit_is_not_moved_twice() {
+        let (mut bob, mut alice) = (joined(), joined());
+        alice.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-ids", "from": 100_000, "count": 4096 }));
+        alice.pump_sync();
+        let mut rev = 0;
+        bob.run("text.insert", json!({"text": "ab"})).unwrap();
+        bob.run("text.newParagraph", json!({})).unwrap();
+        bob.run("text.insert", json!({"text": "cd"})).unwrap();
+        relay(&mut bob, &mut alice, &mut rev);
+        for (at, want) in [(2, 3), (1, 2)] {
+            // Bob clicks into the first line and types X; his place goes out before the edit is confirmed.
+            let mut p = bob.session.doc.start_of(wordcraft_doc::StoryRef::Body);
+            p.off = at;
+            bob.session.sel = wordcraft_engine::Selection::caret(p);
+            bob.run("text.insert", json!({"text": "X"})).unwrap();
+            alice.remote_cursors = crate::remote_cursors::parse(&place_of(&mut bob));
+            relay(&mut bob, &mut alice, &mut rev);
+            let head = &alice.remote_cursors[0].head;
+            assert_eq!((head.path.clone(), head.off), (bob.session.sel.focus.path.clone(), want), "typed at {at}");
+            assert_eq!(bob.session.sel.focus.off, want);
+        }
+        // Once Bob's edit is confirmed he says where he is again (nothing waits now), and that place moves with
+        // the edits that come after it.
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = seen.clone();
+        bob.services.on_cursor = Some(Box::new(move |p| {
+            log.borrow_mut().push(p.cloned());
+            true
+        }));
+        bob.run("text.insert", json!({"text": "Y"})).unwrap();
+        bob.report_cursor();
+        bob.report_cursor();
+        relay(&mut bob, &mut alice, &mut rev);
+        bob.report_cursor();
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), 2, "once while the edit waits, once when it is confirmed: {seen:?}");
+        assert_eq!((seen[0].as_ref().unwrap()["ahead"].clone(), seen[1].as_ref().unwrap()["ahead"].clone()), (json!(true), json!(false)));
+        assert_eq!(seen[1].as_ref().unwrap()["rev"], json!(rev));
+        alice.remote_cursors = crate::remote_cursors::parse(&json!({ "cursors": [{ "conn": 2, "region": "doc", "pos": seen[1].clone().unwrap() }] }));
+        let off = alice.remote_cursors[0].head.off;
+        bob.services.on_cursor = None;
+        let mut p = bob.session.doc.start_of(wordcraft_doc::StoryRef::Body);
+        p.off = 0;
+        bob.session.sel = wordcraft_engine::Selection::caret(p);
+        bob.run("text.insert", json!({"text": "Z"})).unwrap();
+        relay(&mut bob, &mut alice, &mut rev);
+        assert_eq!(alice.remote_cursors[0].head.off, off + 1, "a later edit before the place moves it");
     }
 }

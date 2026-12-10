@@ -34,11 +34,36 @@ pub struct RemoteCursor {
     pub view: bool,
     pub anchor: Pos,
     pub head: Pos,
+    /// Which edits the place already counts (`pos.rev`, `pos.ahead`; `None` from an editor that doesn't say).
+    pub at: Option<At>,
 }
 
-/// The `pos` this editor reports for its own selection.
-pub fn pos_json(anchor: &Pos, head: &Pos) -> Value {
-    serde_json::json!({ "anchor": anchor, "head": head })
+/// The edits a place already counts: the server revision its document had (`rev`), and whether that document
+/// also held edits of its own not yet confirmed (`ahead`). A place is sent straight through the host while edits
+/// wait for the server's order, so it can arrive before the edits it counts: those must not move it again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct At {
+    pub rev: u64,
+    pub ahead: bool,
+}
+
+impl At {
+    /// Whether the change at server revision `rev` moves the place: one it does not count yet. A place sent
+    /// with unconfirmed edits is not moved at all (its own edits come later under revisions it can't name);
+    /// the sender says again where it is once they are confirmed.
+    pub fn moved_by(at: Option<At>, rev: u64) -> bool {
+        at.is_none_or(|a| !a.ahead && rev > a.rev)
+    }
+}
+
+/// The `pos` this editor reports for its own selection, with the edits it counts when syncing.
+pub fn pos_json(anchor: &Pos, head: &Pos, at: Option<At>) -> Value {
+    let mut v = serde_json::json!({ "anchor": anchor, "head": head });
+    if let Some(a) = at {
+        v["rev"] = a.rev.into();
+        v["ahead"] = a.ahead.into();
+    }
+    v
 }
 
 /// `#rrggbb` as bytes.
@@ -69,7 +94,8 @@ fn parse_one(c: &Value) -> Option<RemoteCursor> {
     let name: String = c.get("name").and_then(Value::as_str).unwrap_or_default().chars().filter(|ch| !ch.is_control()).take(MAX_NAME_CHARS).collect();
     let color = c.get("color").and_then(Value::as_str).and_then(parse_color).unwrap_or(FALLBACK);
     let view = c.get("role").and_then(Value::as_str) == Some("view");
-    Some(RemoteCursor { conn, name, color, view, anchor, head })
+    let at = pos.get("rev").and_then(Value::as_u64).map(|rev| At { rev, ahead: pos.get("ahead").and_then(Value::as_bool) == Some(true) });
+    Some(RemoteCursor { conn, name, color, view, anchor, head, at })
 }
 
 /// Whether `p` is a place this document has: a body paragraph and an offset inside it.
@@ -262,15 +288,28 @@ mod tests {
     }
 
     fn cursor(anchor: Pos, head: Pos) -> RemoteCursor {
-        RemoteCursor { conn: 1, name: "A".into(), color: [1, 2, 3], view: false, anchor, head }
+        RemoteCursor { conn: 1, name: "A".into(), color: [1, 2, 3], view: false, anchor, head, at: None }
+    }
+
+    /// A place says which edits it counts; one from an editor that doesn't say moves with every edit, as before.
+    #[test]
+    fn a_place_moves_only_with_edits_it_does_not_count() {
+        let p = Pos::new(StoryRef::Body, Path(vec![0]), 1);
+        let tagged = |at: Option<At>| parse(&serde_json::json!({ "cursors": [{ "conn": 1, "region": "doc", "pos": pos_json(&p, &p, at) }] }))[0].at;
+        assert_eq!(tagged(None), None);
+        assert_eq!(tagged(Some(At { rev: 4, ahead: true })), Some(At { rev: 4, ahead: true }));
+        assert!(At::moved_by(None, 1));
+        assert!(!At::moved_by(Some(At { rev: 4, ahead: false }), 4));
+        assert!(At::moved_by(Some(At { rev: 4, ahead: false }), 5));
+        assert!(!At::moved_by(Some(At { rev: 4, ahead: true }), 5));
     }
 
     #[test]
     fn the_own_place_is_the_engines_pos_form() {
         let p = Pos::new(StoryRef::Body, Path(vec![2]), 5);
-        assert_eq!(pos_json(&p, &p), json!({"anchor": {"story": "body", "path": [2], "off": 5}, "head": {"story": "body", "path": [2], "off": 5}}));
+        assert_eq!(pos_json(&p, &p, None), json!({"anchor": {"story": "body", "path": [2], "off": 5}, "head": {"story": "body", "path": [2], "off": 5}}));
         // What goes out reads back in.
-        let back: Pos = serde_json::from_value(pos_json(&p, &p)["head"].clone()).unwrap();
+        let back: Pos = serde_json::from_value(pos_json(&p, &p, None)["head"].clone()).unwrap();
         assert_eq!(back, p);
     }
 
