@@ -452,6 +452,12 @@ pub(crate) fn comment_draft(app: &WordApp, id: u32) -> Option<String> {
     if d.document == app.session.document_id() { d.edits.get(&id).cloned() } else { None }
 }
 
+/// The open document's reply drafts, for tests.
+#[cfg(test)]
+pub(crate) fn reply_drafts(app: &mut WordApp) -> &mut BTreeMap<u32, String> {
+    &mut drafts(app).replies
+}
+
 /// Whether the open document has a comment or reply draft not yet written to it (typed, or
 /// kept after the document refused it): closing the page would lose it.
 pub(crate) fn has_comment_drafts(app: &WordApp) -> bool {
@@ -567,6 +573,15 @@ pub(crate) fn commit_reply(app: &mut WordApp, id: u32) -> Result<(), String> {
     }
     drafts(app).replies.remove(&id);
     Ok(())
+}
+
+/// Drop the reply drafts whose comment is gone (someone else deleted the thread while a reply was being
+/// written). Returns true when one of them had text, so the writer can be told it was not saved.
+pub(crate) fn drop_orphan_replies(app: &mut WordApp) -> bool {
+    let comments = &app.session.doc.comments;
+    let d = app.comment_drafts.of(app.session.document_id());
+    let gone: Vec<u32> = d.replies.keys().copied().filter(|id| !comments.contains_key(id)).collect();
+    gone.iter().filter_map(|id| d.replies.remove(id)).fold(false, |lost, t| lost | !t.trim().is_empty())
 }
 
 /// Write every pending comment and reply draft to the document, so a save has them and a close,

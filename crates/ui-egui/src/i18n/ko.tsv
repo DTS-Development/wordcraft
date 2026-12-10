@@ -2709,3 +2709,4 @@ preview	Title	제목
 	The edit no longer fits the shared document, which is being loaded again.	편집이 공유 문서와 맞지 않아 문서를 다시 불러옵니다.
 	Waiting for the server to give out more ids.	서버가 번호를 더 주기를 기다리는 중입니다.
 	The edit could not be shared.	편집을 공유하지 못했습니다.
+	Someone else deleted the comment, so the reply you were writing could not be saved.	다른 사람이 메모를 지워서 쓰던 답글을 저장하지 못했습니다.

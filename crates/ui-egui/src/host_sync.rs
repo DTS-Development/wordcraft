@@ -358,7 +358,13 @@ impl WordApp {
 
     fn apply_changes(&mut self, m: &Value) {
         let Some(changes) = m.get("changes").and_then(Value::as_array) else { return };
+        // A draft whose comment this page deleted itself goes quietly, as it did before; only the ones the
+        // others' changes orphan are reported.
+        crate::panes::drop_orphan_replies(self);
         self.apply_each(changes);
+        if crate::panes::drop_orphan_replies(self) {
+            self.status(tl!("Someone else deleted the comment, so the reply you were writing could not be saved.").to_string());
+        }
         if let (Some(f), Some(sync)) = (m.get("floor").and_then(Value::as_u64), self.session.sync.as_mut()) {
             sync.set_floor(f);
         }
@@ -1314,5 +1320,38 @@ mod tests {
         bob.run("text.insert", json!({"text": "Z"})).unwrap();
         relay(&mut bob, &mut alice, &mut rev);
         assert_eq!(alice.remote_cursors[0].head.off, off + 1, "a later edit before the place moves it");
+    }
+
+    /// A reply being written goes with its thread when someone else deletes it, and the writer is told once; a
+    /// blank one, or one whose comment the writer deleted, goes quietly.
+    #[test]
+    fn a_reply_draft_goes_with_its_deleted_thread() {
+        let (mut bob, mut alice) = (joined(), joined());
+        alice.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-ids", "from": 100_000, "count": 4096 }));
+        alice.pump_sync();
+        let mut rev = 0;
+        let notice = "Someone else deleted the comment, so the reply you were writing could not be saved.";
+        let new = |bob: &mut WordApp| bob.run("review.newComment", json!({"text": "note"})).unwrap()["id"].as_u64().unwrap() as u32;
+        let (one, two) = (new(&mut bob), new(&mut bob));
+        relay(&mut bob, &mut alice, &mut rev);
+        assert!(alice.session.doc.comments.contains_key(&one) && alice.session.doc.comments.contains_key(&two));
+        crate::panes::reply_drafts(&mut alice).insert(one, "my answer".into());
+        crate::panes::reply_drafts(&mut alice).insert(two, "  ".into());
+        bob.run("review.deleteComment", json!({"id": one})).unwrap();
+        bob.run("review.deleteComment", json!({"id": two})).unwrap();
+        alice.status_msg = None;
+        relay(&mut bob, &mut alice, &mut rev);
+        assert!(crate::panes::reply_drafts(&mut alice).is_empty(), "both drafts went with their threads");
+        assert_eq!(status_text(&alice), notice, "told once, for the one with text");
+        // A comment Alice deletes herself takes her draft quietly, also when her deletion comes back confirmed.
+        let three = new(&mut bob);
+        relay(&mut bob, &mut alice, &mut rev);
+        crate::panes::reply_drafts(&mut alice).insert(three, "never mind".into());
+        alice.run("review.deleteComment", json!({"id": three})).unwrap();
+        alice.status_msg = None;
+        relay(&mut alice, &mut bob, &mut rev);
+        assert!(crate::panes::reply_drafts(&mut alice).is_empty());
+        assert_ne!(status_text(&alice), notice);
+        assert!(!bob.session.doc.comments.contains_key(&three));
     }
 }
