@@ -1322,6 +1322,64 @@ mod tests {
         assert_eq!(alice.remote_cursors[0].head.off, off + 1, "a later edit before the place moves it");
     }
 
+    /// The host sends everyone's place again when one person moves (or someone joins or leaves): Bob's unchanged place
+    /// keeps where Carol's edit since moved it on Alice's page, instead of going back to where Bob sent it.
+    #[test]
+    fn a_place_sent_again_unchanged_keeps_where_edits_moved_it() {
+        let (mut bob, mut alice, mut carol) = (joined(), joined(), joined());
+        for (x, from) in [(&mut alice, 100_000), (&mut carol, 200_000)] {
+            x.host_sync.inbox.push_back(json!({ "type": "wordcraft:collab-ids", "from": from, "count": 4096 }));
+            x.pump_sync();
+        }
+        let mut rev = 0;
+        // What one page sends reaches the other two in the server's order.
+        let mut relay3 = |from: &mut WordApp, mut to: [&mut WordApp; 2]| {
+            from.pump_sync();
+            for sent in changed(from) {
+                rev += 1;
+                let change = |own: bool| json!({ "type": "wordcraft:collab-apply", "changes": [{ "rev": rev, "baseRev": sent["baseRev"], "own": own, "seq": sent["seq"], "data": sent["data"] }], "floor": 0 });
+                from.host_sync.inbox.push_back(change(true));
+                from.pump_sync();
+                for x in to.iter_mut() {
+                    x.host_sync.inbox.push_back(change(false));
+                    x.pump_sync();
+                }
+            }
+        };
+        bob.run("text.insert", json!({"text": "abcd"})).unwrap();
+        relay3(&mut bob, [&mut alice, &mut carol]);
+        let bob_at = place_of(&mut bob);
+        assert_eq!(bob_at["cursors"][0]["pos"]["ahead"], json!(false));
+        let at = |off: usize| wordcraft_doc::Pos::body(0, off);
+        let list = |carol_off: usize| {
+            let mut m = bob_at.clone();
+            m["cursors"].as_array_mut().unwrap().push(json!({ "conn": 3, "user": "carol", "region": "doc", "pos": crate::remote_cursors::pos_json(&at(carol_off), &at(carol_off), None) }));
+            m
+        };
+        crate::remote_cursors::update(&mut alice.remote_cursors, &list(0));
+        assert_eq!(alice.remote_cursors[0].head.off, 4);
+        // Carol types before Bob's place; Alice moves it.
+        let mut p = carol.session.doc.start_of(wordcraft_doc::StoryRef::Body);
+        p.off = 0;
+        carol.session.sel = wordcraft_engine::Selection::caret(p);
+        carol.run("text.insert", json!({"text": "XY"})).unwrap();
+        relay3(&mut carol, [&mut alice, &mut bob]);
+        assert_eq!(alice.remote_cursors[0].head.off, 6);
+        // Carol moves: the host sends both places again, Bob's as he sent it.
+        crate::remote_cursors::update(&mut alice.remote_cursors, &list(2));
+        assert_eq!(alice.remote_cursors[0].head.off, 6, "Bob's place stays where Carol's edit took it");
+        assert_eq!(alice.remote_cursors[1].head.off, 2);
+        // Carol leaves (presence): the list comes again with Bob alone, his place still as he sent it.
+        crate::remote_cursors::update(&mut alice.remote_cursors, &bob_at);
+        assert_eq!((alice.remote_cursors.len(), alice.remote_cursors[0].head.off), (1, 6), "and when the people change");
+        // A new place from Bob is taken as it comes.
+        let mut p = bob.session.doc.start_of(wordcraft_doc::StoryRef::Body);
+        p.off = 1;
+        bob.session.sel = wordcraft_engine::Selection::caret(p);
+        crate::remote_cursors::update(&mut alice.remote_cursors, &place_of(&mut bob));
+        assert_eq!(alice.remote_cursors[0].head.off, 1);
+    }
+
     /// A reply being written goes with its thread when someone else deletes it, and the writer is told once; a
     /// blank one, or one whose comment the writer deleted, goes quietly.
     #[test]

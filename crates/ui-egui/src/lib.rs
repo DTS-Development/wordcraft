@@ -7940,6 +7940,7 @@ mod tests {
             anchor: a.session.sel.anchor.clone(),
             head: a.session.sel.focus.clone(),
             at: None,
+            got: Default::default(),
         });
         a.clear_cursor();
         assert!(a.remote_cursors.is_empty());

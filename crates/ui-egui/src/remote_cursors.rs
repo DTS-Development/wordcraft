@@ -36,6 +36,9 @@ pub struct RemoteCursor {
     pub head: Pos,
     /// Which edits the place already counts (`pos.rev`, `pos.ahead`; `None` from an editor that doesn't say).
     pub at: Option<At>,
+    /// The place as it came (`anchor`, `head`), before the edits since moved it: the host sends every place again
+    /// whenever one changes, and an unchanged one keeps where those edits took it (see [`update`]).
+    pub got: [Pos; 2],
 }
 
 /// The edits a place already counts: the server revision its document had (`rev`), and whether that document
@@ -83,6 +86,19 @@ pub fn parse(m: &Value) -> Vec<RemoteCursor> {
     list.iter().take(MAX_CURSORS).filter_map(parse_one).collect()
 }
 
+/// Take a `collab-cursors` message in place of `list`. The host sends everyone's last place again whenever one
+/// person moves or someone joins or leaves; a place that came the same as before (same connection, place and
+/// counted edits) keeps where the edits since moved it, instead of going back to where it was sent.
+pub fn update(list: &mut Vec<RemoteCursor>, m: &Value) {
+    let mut next = parse(m);
+    for c in &mut next {
+        if let Some(old) = list.iter().find(|o| o.conn == c.conn && o.got == c.got && o.at == c.at) {
+            (c.anchor, c.head) = (old.anchor.clone(), old.head.clone());
+        }
+    }
+    *list = next;
+}
+
 fn parse_one(c: &Value) -> Option<RemoteCursor> {
     if c.get("region")?.as_str()? != "doc" {
         return None;
@@ -95,7 +111,7 @@ fn parse_one(c: &Value) -> Option<RemoteCursor> {
     let color = c.get("color").and_then(Value::as_str).and_then(parse_color).unwrap_or(FALLBACK);
     let view = c.get("role").and_then(Value::as_str) == Some("view");
     let at = pos.get("rev").and_then(Value::as_u64).map(|rev| At { rev, ahead: pos.get("ahead").and_then(Value::as_bool) == Some(true) });
-    Some(RemoteCursor { conn, name, color, view, anchor, head, at })
+    Some(RemoteCursor { conn, name, color, view, got: [anchor.clone(), head.clone()], anchor, head, at })
 }
 
 /// Whether `p` is a place this document has: a body paragraph and an offset inside it.
@@ -288,7 +304,7 @@ mod tests {
     }
 
     fn cursor(anchor: Pos, head: Pos) -> RemoteCursor {
-        RemoteCursor { conn: 1, name: "A".into(), color: [1, 2, 3], view: false, anchor, head, at: None }
+        RemoteCursor { conn: 1, name: "A".into(), color: [1, 2, 3], view: false, got: [anchor.clone(), head.clone()], anchor, head, at: None }
     }
 
     /// A place says which edits it counts; one from an editor that doesn't say moves with every edit, as before.

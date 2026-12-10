@@ -508,7 +508,7 @@ impl Bridge {
     /// Before each pass: the latest places of the other people go to the app.
     pub fn deliver_cursors(&self, app: &mut WordApp) {
         if let Some(m) = self.cursors_in.borrow_mut().take() {
-            app.remote_cursors = wordcraft_ui_egui::remote_cursors::parse(&m);
+            wordcraft_ui_egui::remote_cursors::update(&mut app.remote_cursors, &m);
         }
     }
 
