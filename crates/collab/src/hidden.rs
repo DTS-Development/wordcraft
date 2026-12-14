@@ -179,7 +179,7 @@ pub fn overlay(st: &mut WordDoc, hidden: &Value) -> Result<usize, String> {
 
 /// 단락 맞춤의 Myers 걸음(D) 한도. 바뀐 단락 수가 아니다: 단락 하나가 바뀌면 지우기·넣기 두 걸음이라 2000이면
 /// 바뀐 단락 약 1000개까지 맞춘다. 넘으면 가운데를 한 덩어리로 글자 비교하는데, 큰 서식 문서에서는 그 patch가
-/// 2MB를 넘어 hidden이 빠지고 wasm 메모리도 270~350MB 늘었다. trace는 (D+1)²칸이라 2000에서 wasm32 약 15.6MB다.
+/// 2MB를 넘어 hidden이 빠지고 wasm 메모리도 270~350MB 늘었다. trace는 (D+1)²칸이라 2000에서 wasm32 약 16.0MB(15.3MiB)다.
 /// 500(바뀐 단락 약 250개)으로는 서식 있는 7000단락 문서에서 260단락만 달라도 hidden이 빠졌다. 측정 근거:
 /// 작업 노트 collab-notes-1125/word-measure-1214.md(12-14).
 const MAX_PARA_EDITS: usize = 2000;
@@ -473,6 +473,23 @@ mod tests {
         assert!(attach(&mut meta, h, META_LIMIT));
     }
 
+    /// The limit counts Myers steps and includes its bound: two lists with nothing in common (every element is
+    /// removed and added) take exactly `len(a) + len(b)` steps, matched at that limit and not one below it. So
+    /// `MAX_PARA_EDITS` lets through `MAX_PARA_EDITS / 2` changed paragraphs.
+    #[test]
+    fn the_paragraph_limit_counts_steps_and_includes_its_bound() {
+        let half = MAX_PARA_EDITS / 2;
+        let a: Vec<usize> = (0..half).collect();
+        let b: Vec<usize> = (half..2 * half).collect();
+        assert_eq!(matches_of(&a, &b, MAX_PARA_EDITS), Some(vec![]));
+        assert_eq!(matches_of(&a, &b, MAX_PARA_EDITS - 1), None);
+        // Changed elements spread among equal ones: two steps each, the equal ones still matched.
+        let c: Vec<usize> = (0..3 * half).map(|i| if i % 3 == 1 { i + 10 * half } else { i }).collect();
+        let d: Vec<usize> = (0..3 * half).collect();
+        assert_eq!(matches_of(&d, &c, MAX_PARA_EDITS).map(|m| m.len()), Some(2 * half));
+        assert_eq!(matches_of(&d, &c, MAX_PARA_EDITS - 1), None);
+    }
+
     /// The paragraph diff gives the same text as the plain one for paragraphs added, removed, changed, moved and
     /// with formatting changed, and when it gives up on matching paragraphs.
     #[test]
@@ -536,8 +553,9 @@ mod tests {
 
     /// Paragraph matching cost against the D limit (measurement, not run by default):
     /// `cargo test -p wordcraft-collab --release --lib para_match_bench -- --ignored --nocapture`.
-    /// A body of 5000 paragraphs whose `k` paragraphs (spread evenly) differ: a changed paragraph is two Myers
-    /// steps (one removed, one added), so the limit `max_d` lets through about `max_d / 2` changed paragraphs.
+    /// A body of 5000 paragraphs whose exactly `k` paragraphs (spread evenly) differ: a changed paragraph is two
+    /// Myers steps (one removed, one added), so D is `2k` and the limit `max_d` lets through `max_d / 2` changed
+    /// paragraphs.
     #[test]
     #[ignore]
     fn para_match_bench() {
@@ -546,17 +564,22 @@ mod tests {
             let (mut a, mut b) = (Delta::new(), Delta::new());
             for i in 0..5_000 {
                 a = a.insert(&para(i, false), None).insert_embed(mark(), None);
-                b = b.insert(&para(i, i % (5_000 / k) == 0), None).insert_embed(mark(), None);
+                // Exactly k changed: the paragraph where `i * k / 5000` steps up.
+                let changed = (i + 1) * k / 5_000 != i * k / 5_000;
+                b = b.insert(&para(i, changed), None).insert_embed(mark(), None);
             }
             let (pa, pb) = (paragraphs(&a), paragraphs(&b));
             for max_d in [500, 1000, 2000, 4000] {
                 let t = std::time::Instant::now();
                 let found = matches_of(&pa, &pb, max_d).is_some();
                 let took = t.elapsed().as_secs_f64() * 1e3;
-                // trace keeps the 2d + 1 diagonals of each step d it ran: (D + 1)² in all.
+                // trace keeps the 2d + 1 diagonals of each step d it ran: (D + 1)² in all, D = 2k when matched.
                 let steps = if found { 2 * k } else { max_d };
                 let cells = (steps + 1) * (steps + 1);
-                eprintln!("k {k:>4} max_d {max_d:>4}: matched {found:<5} {took:>7.1} ms, trace {cells} cells ({} KB on wasm32)", cells * 4 / 1024);
+                eprintln!(
+                    "k {k:>4} max_d {max_d:>4}: matched {found:<5} {took:>7.1} ms, trace {cells} cells ({:.1} MB on wasm32)",
+                    (cells * 4) as f64 / 1e6
+                );
             }
             let t = std::time::Instant::now();
             let d = diff_by_paragraph(&a, &b);
