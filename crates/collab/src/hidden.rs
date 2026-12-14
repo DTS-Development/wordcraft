@@ -177,10 +177,12 @@ pub fn overlay(st: &mut WordDoc, hidden: &Value) -> Result<usize, String> {
     Ok(count)
 }
 
-/// 같은 단락을 몇 번까지 어긋나게 볼지(Myers D 한도). 넘으면 가운데를 한 덩어리로 맞춘다. trace가 D²에 비례하니
-/// (500이면 약 25만 칸) 작게 둔다: 단락이 이보다 많이 다르면 patch가 어차피 커서 단락으로 맞춰 얻는 것이 작고,
-/// wasm에서는 한 번 늘린 메모리가 줄지 않는다.
-const MAX_PARA_EDITS: usize = 500;
+/// 단락 맞춤의 Myers 걸음(D) 한도. 바뀐 단락 수가 아니다: 단락 하나가 바뀌면 지우기·넣기 두 걸음이라 2000이면
+/// 바뀐 단락 약 1000개까지 맞춘다. 넘으면 가운데를 한 덩어리로 글자 비교하는데, 큰 서식 문서에서는 그 patch가
+/// 2MB를 넘어 hidden이 빠지고 wasm 메모리도 270~350MB 늘었다. trace는 (D+1)²칸이라 2000에서 wasm32 약 15.6MB다.
+/// 500(바뀐 단락 약 250개)으로는 서식 있는 7000단락 문서에서 260단락만 달라도 hidden이 빠졌다. 측정 근거:
+/// 작업 노트 collab-notes-1125/word-measure-1214.md(12-14).
+const MAX_PARA_EDITS: usize = 2000;
 
 /// 단락 표시 embed(`{"p": ..}`)로 끝나는 op 묶음으로 나눈다(마지막 묶음은 표시 없이 끝날 수 있다).
 fn paragraphs(d: &Delta) -> Vec<&[Op]> {
@@ -440,6 +442,35 @@ mod tests {
         v.text.0.insert("body".into(), seen);
         let h = hidden_meta(&c, &v, &mut Vec::new()).unwrap();
         assert!(serde_json::to_vec(&h).unwrap().len() < 2_000);
+    }
+
+    /// A large formatted body whose saved file differs in some 260 paragraphs spread over it (each one costs two
+    /// Myers steps, so 520 steps): the paragraphs are still matched, and the hidden state stays small and is
+    /// carried. Under a 500-step limit the matching gave up, the plain diff put the whole middle (over 2MB) in and
+    /// the hidden state was left out.
+    #[test]
+    fn many_scattered_differences_in_a_large_formatted_body_are_still_carried() {
+        let bold = Some([("b".to_string(), json!(true))].into_iter().collect());
+        let words = "ordinary words that fill a line of a page ".repeat(10);
+        let anchor = |id: usize| json!({ "obj": { "type": "commentStart", "id": id } });
+        let (mut seen, mut want) = (Delta::new(), Delta::new());
+        for i in 0..5_200 {
+            let head = format!("Paragraph {i}: ");
+            seen = seen.insert(&head, bold.clone()).insert(&words, None).insert_embed(mark(), None);
+            want = want.insert(&head, bold.clone()).insert(&words, None);
+            if i % 20 == 10 {
+                want = want.insert_embed(anchor(i), None);
+            }
+            want = want.insert_embed(mark(), None);
+        }
+        let (mut c, mut v) = (WordDoc::default(), WordDoc::default());
+        c.text.0.insert("body".into(), want);
+        v.text.0.insert("body".into(), seen);
+        let h = hidden_meta(&c, &v, &mut Vec::new()).unwrap();
+        let size = serde_json::to_vec(&h).unwrap().len();
+        assert!(size < 100_000, "hidden of {size} bytes");
+        let mut meta = json!({ "ids": [1] });
+        assert!(attach(&mut meta, h, META_LIMIT));
     }
 
     /// The paragraph diff gives the same text as the plain one for paragraphs added, removed, changed, moved and
