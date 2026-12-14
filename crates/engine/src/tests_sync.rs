@@ -1,6 +1,8 @@
 //! Simultaneous editing at the engine level: sessions in sync mode run real commands (typing,
 //! tables, Undo/Redo), a server in the middle orders and delays the ops, and every document ends up equal.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod bench;
 mod comments;
 mod notes;
 mod snapshot;

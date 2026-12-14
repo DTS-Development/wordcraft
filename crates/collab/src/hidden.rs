@@ -502,4 +502,36 @@ mod tests {
             assert_eq!(m.len(), lcs[0][0], "{x:?} {y:?}");
         }
     }
+
+    /// Paragraph matching cost against the D limit (measurement, not run by default):
+    /// `cargo test -p wordcraft-collab --release --lib para_match_bench -- --ignored --nocapture`.
+    /// A body of 5000 paragraphs whose `k` paragraphs (spread evenly) differ: a changed paragraph is two Myers
+    /// steps (one removed, one added), so the limit `max_d` lets through about `max_d / 2` changed paragraphs.
+    #[test]
+    #[ignore]
+    fn para_match_bench() {
+        let para = |i: usize, x: bool| format!("Paragraph {i:05}: a line of ordinary text{} that fills a page. ", if x { " (new)" } else { "" });
+        for k in [100, 240, 260, 500, 1000, 2000] {
+            let (mut a, mut b) = (Delta::new(), Delta::new());
+            for i in 0..5_000 {
+                a = a.insert(&para(i, false), None).insert_embed(mark(), None);
+                b = b.insert(&para(i, i % (5_000 / k) == 0), None).insert_embed(mark(), None);
+            }
+            let (pa, pb) = (paragraphs(&a), paragraphs(&b));
+            for max_d in [500, 1000, 2000, 4000] {
+                let t = std::time::Instant::now();
+                let found = matches_of(&pa, &pb, max_d).is_some();
+                let took = t.elapsed().as_secs_f64() * 1e3;
+                // trace keeps the 2d + 1 diagonals of each step d it ran: (D + 1)² in all.
+                let steps = if found { 2 * k } else { max_d };
+                let cells = (steps + 1) * (steps + 1);
+                eprintln!("k {k:>4} max_d {max_d:>4}: matched {found:<5} {took:>7.1} ms, trace {cells} cells ({} KB on wasm32)", cells * 4 / 1024);
+            }
+            let t = std::time::Instant::now();
+            let d = diff_by_paragraph(&a, &b);
+            let took = t.elapsed().as_secs_f64() * 1e3;
+            assert_eq!(a.compose(&d), b);
+            eprintln!("k {k:>4} diff_by_paragraph (limit {MAX_PARA_EDITS}): {} KB in {took:.1} ms", serde_json::to_vec(&d).unwrap().len() / 1024);
+        }
+    }
 }
