@@ -437,7 +437,7 @@ fn save(app: &mut WordApp, ui: &mut Ui) {
 }
 
 fn language(app: &mut WordApp, ui: &mut Ui) {
-    // The PPM build is always Korean: no interface language section at all.
+    // The host chooses the interface language: no interface language section at all.
     if !app.host_locked() {
         section(ui, "Interface language");
         language_picker(app, ui);
@@ -776,7 +776,7 @@ mod tests {
         h
     }
 
-    /// The PPM build is always Korean: the Language pane has no interface language section.
+    /// The host chooses the interface language: the Language pane has no interface language section.
     #[test]
     fn language_pane_has_no_interface_language_when_host_locked() {
         for locked in [false, true] {

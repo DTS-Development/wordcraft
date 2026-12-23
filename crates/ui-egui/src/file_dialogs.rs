@@ -381,14 +381,14 @@ impl WordApp {
     /// File › Export: ask where to save a copy in this format, then write it.
     pub(crate) fn export_dialog(&mut self, ext: &str) {
         let file_ext = if ext == crate::print_page::EXPORT_WORD_2003 { "xml" } else { ext };
-        let name = format!("{}.{file_ext}", self.title_stem());
+        let name = format!("{}.{file_ext}", self.save_stem());
         let _ = self.ask_file(FileDialogRequest::Save { name }, AfterPick::Export { ext: ext.to_string() });
     }
 
     /// File › Print › Save these pages as PDF: ask where, then write the pages the print
     /// settings choose.
     pub(crate) fn print_pdf_dialog(&mut self) {
-        let name = format!("{}.pdf", self.title_stem());
+        let name = format!("{}.pdf", self.save_stem());
         let settings = self.ui.print.params();
         let _ = self.ask_file(FileDialogRequest::Save { name }, AfterPick::PrintPdf { settings });
     }

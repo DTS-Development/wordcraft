@@ -152,6 +152,66 @@ fn every_tab_and_command_is_translated() {
     assert!(missing.is_empty(), "untranslated: {missing:#?}");
 }
 
+/// Whatever a Korean screen can say, a Japanese one says too: the same keys in the same contexts,
+/// none empty, with the same placeholders.
+#[test]
+fn japanese_covers_the_korean_catalog() {
+    let entries = |code: &str| parse_entries(lang(code).0.source).0;
+    let ja = entries("ja");
+    let mut wrong = Vec::new();
+    for k in entries("ko") {
+        match ja.iter().find(|j| j.context == k.context && j.source == k.source) {
+            None => wrong.push(format!("missing: {:?} {:?}", k.context, k.source)),
+            Some(j) if j.translation.trim().is_empty() => wrong.push(format!("empty: {:?}", k.source)),
+            Some(j) => {
+                let set = |s: &str| placeholders(s).into_iter().map(str::to_owned).collect::<std::collections::BTreeSet<_>>();
+                if set(&j.translation) != set(&k.translation) {
+                    wrong.push(format!("placeholders: {:?} -> {:?}", k.source, j.translation));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn the_host_language_is_one_of_three() {
+    let tags = [
+        (Some("ko"), "ko"),
+        (Some("en"), "en"),
+        (Some("ja"), "ja"),
+        (Some("en-US"), "en"),
+        (Some("JA_jp"), "ja"),
+        (None, "ko"),
+        (Some(""), "ko"),
+        (Some("auto"), "ko"),
+        (Some("fr"), "ko"),
+        (Some("english"), "ko"),
+    ];
+    for (tag, want) in tags {
+        assert_eq!(host_language(tag), want, "{tag:?}");
+    }
+}
+
+/// The host lock's refusals are Korean in the engine; the interface says them in its language.
+#[test]
+fn host_refusals_are_shown_in_the_interface_language() {
+    use wordcraft_engine::host_policy::{NOT_AVAILABLE, READ_ONLY_TEXT, SAVE_ELSEWHERE};
+    let prefixed = format!("not available: {READ_ONLY_TEXT}");
+    set_current(lang("ko"));
+    for e in [NOT_AVAILABLE, READ_ONLY_TEXT, SAVE_ELSEWHERE, prefixed.as_str()] {
+        assert_eq!(engine_error(e), e, "the Korean screen is as before");
+    }
+    set_current(lang("ja"));
+    assert_eq!(engine_error(NOT_AVAILABLE), "PPM では使用できません");
+    assert_eq!(engine_error(&prefixed), "この文書は閲覧専用です");
+    set_current(Lang::EN);
+    assert_eq!(engine_error(&prefixed), "This document is view-only");
+    for e in [NOT_AVAILABLE, READ_ONLY_TEXT, SAVE_ELSEWHERE] {
+        assert!(engine_error(e).is_ascii(), "{e}");
+    }
+}
+
 #[test]
 fn korean_print_settings_and_printer_feedback_are_translated() {
     let korean = lang("ko");
@@ -521,6 +581,38 @@ fn cjk_catalogs_are_covered_by_the_embedded_interface_faces() {
             wordcraft_fonts::ui_uncovered_cjk(&[l.0.source, &names], &wordcraft_fonts::ui_cjk_fonts_for(l.prefers_hans(), l.prefers_korean())),
             Vec::<char>::new()
         );
+    }
+}
+
+/// The PPM build's fonts (no Chinese) draw everything its Japanese and Korean screens say, in every
+/// interface weight. The craft-fonts set does too.
+#[test]
+fn host_catalogs_are_drawn_by_the_embedded_faces() {
+    use skrifa::MetadataProvider as _;
+    if wordcraft_fonts::ui_cjk_fonts(false).is_empty() {
+        eprintln!("skipped: built without fonts (CRAFT_FONTS_DIR)");
+        return;
+    }
+    // Only in the keys of two labels the interface no longer shows (their icons are drawn now).
+    let unused = ['➕', '📂'];
+    for (code, korean_first) in [("ja", false), ("ko", true)] {
+        let fonts = crate::theme::font_definitions_language(false, korean_first, false);
+        let chars: std::collections::BTreeSet<char> = parse_entries(lang(code).0.source)
+            .0
+            .iter()
+            .flat_map(|e| e.translation.chars())
+            .filter(|c| !c.is_whitespace() && !c.is_control() && !unused.contains(c))
+            .collect();
+        for font in [crate::theme::regular(14.0), crate::theme::medium(14.0), crate::theme::semibold(14.0)] {
+            // The character maps themselves: egui's `has_glyph` says no for every character of the
+            // face its replacement glyph comes from.
+            let faces: Vec<_> = fonts.families[&font.family]
+                .iter()
+                .map(|name| skrifa::FontRef::from_index(&fonts.font_data[name].font, fonts.font_data[name].index).unwrap().charmap())
+                .collect();
+            let missing: String = chars.iter().filter(|c| !faces.iter().any(|m| m.map(**c).is_some())).collect();
+            assert!(missing.is_empty(), "{code}: no glyph in {font:?} for {missing}");
+        }
     }
 }
 
@@ -991,9 +1083,9 @@ fn polish_covers_every_key_of_every_other_catalog() {
     // Hungarian and Bulgarian also name the citation styles, and Bulgarian has a few one-line
     // pieces of gallery labels. Polish matches every other catalog, including the built-in style
     // names, citation styles and equation gallery. French carries newer strings (paper sizes,
-    // bookmarks, printing) the Polish catalog hasn't caught up with yet; so does Korean, which
-    // the PPM build translates first.
-    for other in Lang::all().filter(|l| *l != Lang::EN && !matches!(l.code(), "pl" | "it" | "hu" | "bg" | "vi" | "sv" | "hr" | "fr" | "ko")) {
+    // bookmarks, printing) the Polish catalog hasn't caught up with yet; so do Korean and
+    // Japanese, which the PPM build translates first.
+    for other in Lang::all().filter(|l| *l != Lang::EN && !matches!(l.code(), "pl" | "it" | "hu" | "bg" | "vi" | "sv" | "hr" | "fr" | "ko" | "ja")) {
         let mut missing: Vec<String> = keys(other.0.source).difference(&polish).cloned().collect();
         missing.sort();
         assert!(missing.is_empty(), "pl lacks {}'s {missing:?}", other.code());
@@ -1337,9 +1429,9 @@ fn croatian_covers_the_entire_existing_interface_catalog_and_keeps_count_labels_
     use std::collections::HashSet;
     let keys = |source| parse_entries(source).0.into_iter().map(|e| e.source).collect::<HashSet<_>>();
     let hr = lang("hr");
-    // Every key of every other catalog, and no catalog errors. Korean is left out: the PPM build
-    // translates its screens first, so it carries strings the other catalogs lack.
-    for other in Lang::all().filter(|l| *l != Lang::EN && !matches!(l.code(), "hr" | "ko")) {
+    // Every key of every other catalog, and no catalog errors. Korean and Japanese are left out: the
+    // PPM build translates its screens first, so they carry strings the other catalogs lack.
+    for other in Lang::all().filter(|l| *l != Lang::EN && !matches!(l.code(), "hr" | "ko" | "ja")) {
         let mut missing: Vec<String> = keys(other.0.source).difference(&keys(hr.0.source)).cloned().collect();
         missing.sort();
         // Italian and Hungarian still carry "Style: APA", which the interface no longer shows.
@@ -1511,8 +1603,8 @@ fn vietnamese_covers_existing_catalog_keys_with_an_explicit_preview_fallback() {
     assert_eq!(trc(vi, "preview", "Title"), tr(vi, "Title"));
     // Compare complete (context, source) keys so a contextual entry cannot hide a missing plain
     // translation, or silently satisfy another context's key.
-    // Korean is left out: the PPM build translates its screens first.
-    for other in Lang::all().filter(|l| *l != Lang::EN && !matches!(l.code(), "vi" | "ko")) {
+    // Korean and Japanese are left out: the PPM build translates its screens first.
+    for other in Lang::all().filter(|l| *l != Lang::EN && !matches!(l.code(), "vi" | "ko" | "ja")) {
         let (entries, errors) = parse_entries(other.0.source);
         assert!(errors.is_empty(), "{}: {errors:?}", other.code());
         let keys: HashSet<_> = entries.into_iter().map(|e| (e.context, e.source)).collect();

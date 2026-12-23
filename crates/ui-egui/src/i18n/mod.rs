@@ -270,6 +270,17 @@ pub fn normalize_pref(pref: &str) -> Option<&'static str> {
     Lang::from_code(pref).map(Lang::code)
 }
 
+/// The interface language a host asks for with `?lang=`: Korean, English or Japanese by the tag's
+/// first part (`en-US`, `ja_JP`). Korean when the tag is missing or names any other language.
+pub fn host_language(tag: Option<&str>) -> &'static str {
+    let primary = tag.unwrap_or_default().trim().split(['-', '_']).next().unwrap_or_default();
+    ["en", "ja"].into_iter().find(|code| primary.eq_ignore_ascii_case(code)).unwrap_or(HOST_DOCUMENT)
+}
+
+/// The language a host-locked app writes into documents ([`document`]), and shows unless asked
+/// for another.
+pub const HOST_DOCUMENT: &str = "ko";
+
 /// Candidate codes for a locale tag, most specific first: `zh_TW.UTF-8` → `zh-tw`, `zh-hant`, `zh`.
 fn candidates(tag: &str) -> Vec<String> {
     let base = tag.split(['.', '@']).next().unwrap_or("").replace('_', "-").to_ascii_lowercase();
@@ -338,6 +349,20 @@ pub fn system_region() -> wordcraft_engine::Region {
 thread_local! {
     // Per thread: parallel test harnesses must not change each other's language.
     static CURRENT: Cell<Lang> = const { Cell::new(Lang::EN) };
+    static DOCUMENT: Cell<Option<Lang>> = const { Cell::new(None) };
+}
+
+/// Set the language of the words the interface puts into documents ([`document`]); `None` follows
+/// the interface. A host-locked app fixes it, so the same edit makes the same document whatever
+/// language the host shows WordCraft in.
+pub fn set_document(lang: Option<Lang>) {
+    DOCUMENT.set(lang);
+}
+
+/// The language of words the interface puts into a document (a new chart's title, a suggested
+/// file name).
+pub fn document() -> Lang {
+    DOCUMENT.get().unwrap_or_else(current)
 }
 
 /// Set the language the UI is drawn in (the app does this every frame from its setting).
@@ -442,12 +467,25 @@ pub fn prefixed(prefix: &str, rest: &str) -> String {
     fmt(t(&format!("{prefix} {{action}}")), &[("action", t(rest))])
 }
 
+/// What the host lock says when it refuses, and the catalog key it is shown by.
+const HOST_REFUSALS: [(&str, &str); 3] = [
+    (wordcraft_engine::host_policy::NOT_AVAILABLE, "This isn't available in PPM"),
+    (wordcraft_engine::host_policy::READ_ONLY_TEXT, "This document is view-only"),
+    (wordcraft_engine::host_policy::SAVE_ELSEWHERE, "In PPM, a document can't be saved under another name, format or password"),
+];
+
 /// An engine error for the status line in the current language. A refused command reads
 /// `not available: {why}` (`CmdError::Disabled`); when the catalog has `why`, its translation
 /// alone is shown, as the prefix has none. Anything else is translated whole where it can be.
 /// The prefix matches the engine's `#[error("not available: {0}")]` on `CmdError::Disabled`;
 /// `host_sync` test `the_connecting_refusal_is_shown_translated` fails if the two drift apart.
 pub fn engine_error(e: &str) -> String {
+    // The host lock's refusals are Korean in the engine (the host reads them as they are).
+    let why = e.strip_prefix("not available: ").unwrap_or(e);
+    if let Some((said, key)) = HOST_REFUSALS.iter().find(|(said, _)| *said == why) {
+        let shown = t(key);
+        return if shown == *said { e.to_string() } else { shown.to_string() };
+    }
     match e.strip_prefix("not available: ") {
         Some(why) if has(current(), why) => t(why).to_string(),
         _ => t(e).to_string(),

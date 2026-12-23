@@ -14,8 +14,8 @@ const MAX_STORED: usize = 4 << 20;
 /// Apply preferences stored on an earlier visit. Missing, oversized or unreadable values leave
 /// the defaults. `host`: PPM's page owns the files, so no recent file names are taken back, and the
 /// interface language is the page's, not the browser's or the stored one: `lang` (the page's
-/// `?lang=` value) when it names a language WordCraft has, else Korean. Without `host`, `lang` is
-/// not read.
+/// `?lang=` value) as [`wordcraft_ui_egui::i18n::host_language`] reads it. Without `host`, `lang`
+/// is not read.
 pub fn restore(app: &mut WordApp, stored: Option<&str>, host: bool, lang: Option<&str>) {
     if let Some(s) = stored.filter(|s| s.len() <= MAX_STORED)
         && let Some(ui) = UiState::from_json(s.as_bytes())
@@ -24,25 +24,16 @@ pub fn restore(app: &mut WordApp, stored: Option<&str>, host: bool, lang: Option
     }
     if host {
         app.ui.recent.clear();
-        app.ui.language = host_language(lang).into();
+        app.ui.language = wordcraft_ui_egui::i18n::host_language(lang).into();
     }
-}
-
-/// The interface language of the PPM (host) build when its page names none (or one WordCraft
-/// lacks).
-const HOST_LANGUAGE: &str = "ko";
-
-/// The PPM build's interface language for the page's `?lang=` value: a registered language code
-/// (any case), else [`HOST_LANGUAGE`]. `auto` is not taken: the page decides, not the browser.
-fn host_language(lang: Option<&str>) -> &'static str {
-    lang.and_then(wordcraft_ui_egui::i18n::normalize_pref).filter(|l| *l != wordcraft_ui_egui::i18n::AUTO).unwrap_or(HOST_LANGUAGE)
 }
 
 /// Tracks what was last written, so the store is written only when a preference changed.
 #[derive(Default)]
 pub struct PrefsSync {
     last: Option<String>,
-    /// Host mode: file names never reach the store, and names stored earlier are written over.
+    /// Host mode: file names never reach the store, and names stored earlier are written over. The
+    /// interface language, which the page chose, is not stored either.
     host: bool,
 }
 
@@ -63,6 +54,7 @@ impl PrefsSync {
         let mut prefs = app.prefs();
         if self.host {
             prefs.recent.clear();
+            prefs.language = wordcraft_ui_egui::i18n::AUTO.into();
         }
         let json = match serde_json::to_string(&prefs) {
             Ok(j) => j,
@@ -158,12 +150,30 @@ mod tests {
         restore(&mut host_en, Some(&stored_en), true, None);
         assert_eq!(host_en.ui.language, "ko");
 
-        // The page's `?lang=` picks the language; one WordCraft has no catalog for keeps Korean.
-        for (asked, want) in [("ja", "ja"), ("en", "en"), ("EN", "en"), ("auto", "ko"), ("xx", "ko"), ("", "ko")] {
+        // The page's `?lang=` picks one of three; anything else keeps Korean.
+        let tags = [
+            ("ko", "ko"),
+            ("ja", "ja"),
+            ("en", "en"),
+            ("EN", "en"),
+            ("en-US", "en"),
+            ("ja-JP", "ja"),
+            ("ja_JP", "ja"),
+            ("ko-KR", "ko"),
+            ("auto", "ko"),
+            ("de", "ko"),
+            ("english", "ko"),
+            ("xx", "ko"),
+            ("", "ko"),
+        ];
+        let mut written = std::collections::BTreeSet::new();
+        for (asked, want) in tags {
             let mut framed = app();
             restore(&mut framed, Some(&stored), true, Some(asked));
             assert_eq!(framed.ui.language, want, "?lang={asked}");
+            written.insert(PrefsSync::new(None).host(true).changed(&framed));
         }
+        assert_eq!(written.len(), 1, "what is stored does not tell which language the page asked for");
         // The upstream build does not read it.
         let mut upstream_lang = app();
         restore(&mut upstream_lang, Some(&stored), false, Some("ja"));

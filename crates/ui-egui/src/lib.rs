@@ -2064,8 +2064,8 @@ impl WordApp {
     pub(crate) fn default_save_name(&self) -> String {
         let ext = self.session.path.as_ref().and_then(|p| p.extension()).map(|e| e.to_string_lossy().to_string());
         match ext {
-            Some(e) if wordcraft_engine::io::is_word_package(&e) => format!("{}.{e}", self.title_stem()),
-            _ => format!("{}.docx", self.title_stem()),
+            Some(e) if wordcraft_engine::io::is_word_package(&e) => format!("{}.{e}", self.save_stem()),
+            _ => format!("{}.docx", self.save_stem()),
         }
     }
 
@@ -2120,11 +2120,22 @@ impl WordApp {
     /// Document title for the title bar (and the suggested file name). An untitled document is
     /// named in the interface language, as `Document1` is in English.
     pub fn title_stem(&self) -> String {
+        self.title_in(i18n::current())
+    }
+
+    /// [`Self::title_stem`] for a file name, which a host-locked app does not word in the interface
+    /// language.
+    pub(crate) fn save_stem(&self) -> String {
+        self.title_in(i18n::document())
+    }
+
+    fn title_in(&self, lang: i18n::Lang) -> String {
+        let untitled = || i18n::tr(lang, "Document1").to_string();
         match &self.session.path {
-            Some(p) => p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| tl!("Document1").into()),
+            Some(p) => p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(untitled),
             None => match &self.session.file_name {
                 Some(name) => name.clone(),
-                None if self.session.doc.core.title.is_empty() => tl!("Document1").into(),
+                None if self.session.doc.core.title.is_empty() => untitled(),
                 None => self.session.doc.core.title.clone(),
             },
         }
@@ -2150,6 +2161,7 @@ impl WordApp {
     pub fn logic(&mut self, ctx: &egui::Context) {
         let lang = i18n::Lang::from_pref(&self.ui.language);
         i18n::set_current(lang);
+        i18n::set_document(if self.host_locked() { i18n::Lang::from_code(i18n::HOST_DOCUMENT) } else { None });
         // New documents are written in the interface's language when WordCraft can proof it
         // (a Polish interface: Polish spelling, grammar and hyphenation from the first word).
         if self.applied_editing != Some(lang) {
@@ -2288,11 +2300,12 @@ impl WordApp {
     /// face has changed since the last install.
     fn install_ui_fonts(&mut self, ctx: &egui::Context, lang: i18n::Lang) {
         let system_cjk = self.fonts_system_cjk || self.want_system_cjk || lang.uses_cjk();
-        if !self.styled || lang.prefers_hans() != self.fonts_hans || lang.prefers_korean() != self.fonts_korean || system_cjk != self.fonts_system_cjk
-        {
-            theme::install_fonts_language_extra(ctx, lang.prefers_hans(), lang.prefers_korean(), system_cjk, &self.canvas.ime_faces);
+        // A host's pages hold Korean text: only its Japanese interface puts the Japanese face first.
+        let korean = lang.prefers_korean() || (self.host_locked() && lang.code() != "ja");
+        if !self.styled || lang.prefers_hans() != self.fonts_hans || korean != self.fonts_korean || system_cjk != self.fonts_system_cjk {
+            theme::install_fonts_language_extra(ctx, lang.prefers_hans(), korean, system_cjk, &self.canvas.ime_faces);
             self.fonts_hans = lang.prefers_hans();
-            self.fonts_korean = lang.prefers_korean();
+            self.fonts_korean = korean;
             self.fonts_system_cjk = system_cjk;
             // Mod with -, = and 0 are Word shortcuts (optional hyphen, subscript, paragraph spacing);
             // egui's keyboard zoom would also scale the whole window on them. Zoom is View › Zoom.
@@ -8104,7 +8117,7 @@ mod tests {
     #[test]
     fn host_lock_closes_file_dialogs_pickers_and_menu_entries() {
         let mut a = locked_app();
-        // The PPM interface is always Korean: a stored or asked-for language changes nothing.
+        // The host chooses the interface language: a stored or asked-for one changes nothing.
         a.ui.language = "ko".into();
         assert!(a.run("ui.language", json!({"value": "en"})).is_err());
         assert_eq!(a.ui.language, "ko");

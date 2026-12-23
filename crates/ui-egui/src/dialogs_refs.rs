@@ -620,7 +620,7 @@ impl MarkForm {
             entry: app.session.selected_text().trim().to_string(),
             subentry: String::new(),
             option: "page".into(),
-            see: format!("{} ", tl!("See")),
+            see: format!("{} ", crate::i18n::tr(crate::i18n::document(), "See")),
             bookmark: bookmarks.first().cloned().unwrap_or_default(),
             bookmarks,
             bold: false,

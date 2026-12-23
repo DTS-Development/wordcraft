@@ -280,8 +280,12 @@ pub fn grade(id: &str) -> Option<Grade> {
 /// when Save As (`file.saveAs`) is on. A `password` is refused whatever the policy ([`check`]).
 const SAVE_PARAMS_REFUSED: [&str; 2] = ["path", "format"];
 
-/// What a refusal says (the PPM interface is Korean): the command or page is switched off for the parent.
+/// What a refusal says: the command or page is switched off for the parent. Korean, as the host
+/// reads it; the interface shows it in its own language.
 pub const NOT_AVAILABLE: &str = "PPM에서는 사용할 수 없습니다";
+
+/// What a save to another name, format or password says when Save As is off.
+pub const SAVE_ELSEWHERE: &str = "PPM에서는 문서를 다른 이름, 형식, 암호로 저장할 수 없습니다";
 
 /// What a view-only session says when it refuses an edit.
 pub const READ_ONLY_TEXT: &str = "보기 전용 문서입니다";
@@ -294,14 +298,14 @@ pub fn check(id: &str, params: &Value, policy: &HostPolicy) -> Result<(), String
     }
     // A password on a save is `file.encrypt` by another route: locked, whatever Save As is set to.
     if matches!(id, "file.save" | "file.saveAs") && params.get("password").is_some_and(|v| !v.is_null()) {
-        return Err("PPM에서는 문서를 다른 이름, 형식, 암호로 저장할 수 없습니다".to_string());
+        return Err(SAVE_ELSEWHERE.to_string());
     }
     if id == "file.save"
         && !policy.command_on("file.saveAs")
         && let Some(p) = params.as_object()
         && SAVE_PARAMS_REFUSED.iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null()))
     {
-        return Err("PPM에서는 문서를 다른 이름, 형식, 암호로 저장할 수 없습니다".to_string());
+        return Err(SAVE_ELSEWHERE.to_string());
     }
     Ok(())
 }

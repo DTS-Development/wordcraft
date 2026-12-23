@@ -1056,7 +1056,7 @@ impl Dialog {
             "font" => {
                 let font = app.previews.font_shown(&s("font"));
                 let font_ea = app.previews.font_shown(&s("fontEastAsia"));
-                let lang = crate::i18n::current().code();
+                let lang = crate::i18n::document().code();
                 let text = app.session.selected_text();
                 let text = if text.is_empty() {
                     app.session.doc.para_at(&app.session.sel.focus).map(|p| p.plain_text().to_string()).unwrap_or_default()

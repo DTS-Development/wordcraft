@@ -22,7 +22,7 @@ const ALLOWED_UI: &[&str] = &[
 ];
 
 /// Interface commands no policy turns on: they open documents, recover files, or reach outside
-/// (`ui.language`: the PPM interface is always Korean).
+/// (`ui.language`: the host chooses the interface language).
 #[rustfmt::skip]
 const LOCKED_UI: &[&str] = &[
     "ui.fileBrowser", "ui.language", "ui.makeDefaultApp", "ui.openFileDialog", "ui.recoveryDiscard", "ui.startScreen",

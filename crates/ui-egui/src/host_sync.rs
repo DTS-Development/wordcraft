@@ -579,6 +579,60 @@ mod tests {
         x
     }
 
+    /// The same edits made in Korean, English and Japanese save the same bytes and send the others the
+    /// same changes, with the words the interface puts into a document in Korean.
+    #[test]
+    fn documents_and_changes_do_not_follow_the_interface_language() {
+        let made = |code: &str| {
+            let mut a = joined();
+            a.session.lock_to_host();
+            a.ui.language = code.into();
+            let ctx = egui::Context::default();
+            let frame = |a: &mut WordApp| ctx.run_ui(Default::default(), |ui| a.logic(ui.ctx())).drop_without_applying_deltas();
+            frame(&mut a);
+            assert_eq!(crate::i18n::current().code(), code);
+            let name = a.snapshot_bytes().unwrap().0;
+            a.run("text.insert", json!({"text": "가나다 漢字 abc"})).unwrap();
+            a.run("para.style", json!({"style": "Heading1"})).unwrap();
+            a.run("text.newParagraph", json!({})).unwrap();
+            a.run("insert.table", json!({"rows": 2, "cols": 2})).unwrap();
+            a.run("caret.docEnd", json!({})).unwrap();
+            let mark = crate::dialogs_refs::MarkForm {
+                entry: "가나다".into(),
+                option: "see".into(),
+                see: crate::dialogs_refs::MarkForm::read(&a).see + "x",
+                ..crate::dialogs_refs::MarkForm::read(&a)
+            };
+            a.run("references.markEntry", mark.params(false)).unwrap();
+            a.run("insert.chart", json!({"type": "column"})).unwrap();
+            a.run("chart.title", json!({"text": crate::ribbon::new_chart_title()})).unwrap();
+            let mut data = crate::dialogs_chart::ChartDataForm::new(&a).unwrap();
+            data.add_row();
+            data.add_series();
+            a.run("chart.editData", data.params().unwrap()).unwrap();
+            let Some(crate::dialogs::Dialog::Font { asian, .. }) = crate::dialogs::Dialog::open("font", &mut a) else { panic!("no Font dialog") };
+            frame(&mut a);
+            let sent = changed(&mut a);
+            let fonts_korean = a.fonts_korean;
+            crate::i18n::set_current(crate::i18n::Lang::EN);
+            crate::i18n::set_document(None);
+            (fonts_korean, name, asian, sent, a.snapshot_bytes().unwrap().1)
+        };
+        let ko = made("ko");
+        assert_eq!((ko.0, ko.1.as_str(), ko.2), (true, "문서1.docx", true));
+        let sent = serde_json::to_string(&ko.3).unwrap();
+        for word in ["차트 제목", "범주 ", "계열 ", "참조 x"] {
+            assert!(sent.contains(word), "{word}: {sent}");
+        }
+        for code in ["en", "ja"] {
+            let other = made(code);
+            assert_eq!(other.0, code == "en", "only Japanese puts the Japanese face first");
+            assert_eq!((&other.1, other.2), (&ko.1, ko.2), "{code}");
+            assert_eq!(other.3, ko.3, "{code}: the changes differ");
+            assert!(other.4 == ko.4, "{code}: the saved file differs");
+        }
+    }
+
     /// A gap in the revisions asks the host for a resync and stops: later changes are not applied or
     /// sent, the unconfirmed edit survives, and the host's reset state starts syncing again.
     #[test]
