@@ -2786,3 +2786,7 @@ preview	Title	タイトル
 	Border	枠線
 	Picture border	図の枠線
 	Thin	細線
+	Loading WordCraft…	WordCraft を読み込んでいます…
+	WordCraft failed to start: {error}	WordCraft を起動できませんでした: {error}
+	A browser with WebGPU or WebGL2 is required.	WebGPU または WebGL2 に対応したブラウザーが必要です。
+	Open this from PPM	PPM から開いてください

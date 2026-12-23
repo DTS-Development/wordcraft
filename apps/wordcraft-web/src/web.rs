@@ -40,8 +40,10 @@ pub fn start() {
         // The PPM build runs only inside PPM: without the parent page it opens nothing.
         let host = match crate::launch::decide(crate::launch::HOST_BUILD, bridge.is_some()) {
             crate::launch::Launch::NeedHost => {
+                let language = page_language();
+                set_page_language(language.code());
                 if let Some(el) = document.get_element_by_id(LOADING_ID) {
-                    el.set_text_content(Some(crate::launch::NEED_HOST_MESSAGE));
+                    el.set_text_content(Some(crate::launch::need_host(language)));
                 }
                 return;
             }
@@ -101,11 +103,8 @@ pub fn start() {
                     let stored = stored_prefs();
                     crate::prefs::restore(&mut app, stored.as_deref(), host, query_param("lang").as_deref());
                     // Screen readers and the browser's translation read the page's language from here.
-                    if host
-                        && let Some(root) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element())
-                        && let Err(e) = root.set_attribute("lang", &app.ui.language)
-                    {
-                        log::warn!("page language: {e:?}");
+                    if host {
+                        set_page_language(&app.ui.language);
                     }
                     // A region chosen in File › Options replaces the browser's for the first blank
                     // document too (#838).
@@ -135,6 +134,12 @@ pub fn start() {
         if let Some(el) = document.get_element_by_id(LOADING_ID) {
             match result {
                 Ok(()) => el.remove(),
+                Err(e) if host => {
+                    // The app may have failed before it had a language: the page's address has it.
+                    let language = page_language();
+                    set_page_language(language.code());
+                    el.set_inner_html(&crate::launch::start_failed(language, &format!("{e:?}")))
+                }
                 Err(e) => el.set_inner_html(&format!("<p>WordCraft failed to start: {e:?}</p><p>A browser with WebGPU or WebGL2 is required.</p>")),
             }
         }
@@ -147,6 +152,19 @@ fn query() -> String {
 
 fn query_param(key: &str) -> Option<String> {
     web_sys::UrlSearchParams::new_with_str(&query()).ok()?.get(key)
+}
+
+/// [`crate::launch::page_language`] of this page's address.
+fn page_language() -> wordcraft_ui_egui::i18n::Lang {
+    crate::launch::page_language(query_param("host").as_deref(), query_param("lang").as_deref())
+}
+
+fn set_page_language(code: &str) {
+    if let Some(root) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element())
+        && let Err(e) = root.set_attribute("lang", code)
+    {
+        log::warn!("page language: {e:?}");
+    }
 }
 
 /// Wraps the app to read dropped files asynchronously (browsers can't read them synchronously)

@@ -16,5 +16,17 @@
 <body>
   <canvas id="wordcraft_canvas"></canvas>
   <div id="wordcraft_loading">Loading WordCraft&hellip;</div>
+  <script>
+    // Framed by the PPM page, the wait is in the language asked for with ?lang= (i18n::host_language), before the program is here to say it.
+    (function () {
+      var query = new URLSearchParams(location.search);
+      if (query.get("host") !== "parent") return;
+      var asked = (query.get("lang") || "").trim().split(/[-_]/)[0].toLowerCase();
+      if (asked === "en") return;
+      var lang = asked === "ja" ? "ja" : "ko";
+      document.documentElement.lang = lang;
+      document.getElementById("wordcraft_loading").textContent = { ko: "WordCraft를 불러오는 중…", ja: "WordCraft を読み込んでいます…" }[lang];
+    })();
+  </script>
 </body>
 </html>

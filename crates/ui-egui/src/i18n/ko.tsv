@@ -2760,3 +2760,7 @@ preview	Title	제목
 	Thin	가늘게
 	Envelope DL	봉투 DL
 	Envelope #10	봉투 #10
+	Loading WordCraft…	WordCraft를 불러오는 중…
+	WordCraft failed to start: {error}	WordCraft를 시작하지 못했습니다: {error}
+	A browser with WebGPU or WebGL2 is required.	WebGPU 또는 WebGL2를 지원하는 브라우저가 필요합니다.
+	Open this from PPM	PPM에서 열어 주세요
