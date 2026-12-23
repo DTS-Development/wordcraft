@@ -490,6 +490,8 @@ pub(crate) fn comment_editor(app: &mut WordApp, ui: &mut Ui, id: u32, font: Opti
         edit = edit.font(f);
     }
     let r = ui.add(edit);
+    // egui puts the composition in `text` as well.
+    app.borrow_comment_faces(ui.ctx(), &text);
     if focus {
         r.request_focus();
     }
@@ -550,6 +552,8 @@ pub(crate) fn reply_editor(app: &mut WordApp, ui: &mut Ui, id: u32, font: Option
         edit = edit.font(f);
     }
     let r = ui.add(edit);
+    // egui puts the composition in `text` as well.
+    app.borrow_comment_faces(ui.ctx(), &text);
     if focus {
         r.request_focus();
     }

@@ -1537,7 +1537,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
                 // The composition is interface text, but it may be in a script the interface fonts lack
                 // (Bangla, Thai ...): borrow the document fonts' fallback faces, or it draws as boxes (#565).
                 let db = wordcraft_fonts::FontDb::global();
-                if app.canvas.ime_faces.note(db, &app.canvas.ime_preedit, crate::theme::preedit_char_covered) {
+                if app.canvas.ime_faces.note_preedit(db, &app.canvas.ime_preedit) {
                     crate::theme::install_fonts_language_extra(
                         ui.ctx(),
                         app.fonts_hans,
@@ -1907,10 +1907,9 @@ fn balloons(app: &mut WordApp, ui: &mut Ui, painter: &egui::Painter, rects: &[Re
                     let mut job = egui::text::LayoutJob::simple(text.clone(), regular(fs), t.text_dim, w - 16.0);
                     if !quoted.is_empty() {
                         // The deleted text is the document's: with the faces the page draws it in.
-                        let db = wordcraft_fonts::FontDb::global();
-                        if cfg!(feature = "ppm-host") && app.canvas.ime_faces.note(db, quoted, crate::theme::comment_char_covered) {
-                            app.styled = false;
-                            painter.ctx().request_repaint();
+                        // Below the view, neither this card nor any after it is seen.
+                        if top <= clip.max.y {
+                            app.borrow_comment_faces(painter.ctx(), quoted);
                         }
                         job.append(quoted, 0.0, egui::TextFormat::simple(crate::theme::document(fs), t.text_dim));
                     }

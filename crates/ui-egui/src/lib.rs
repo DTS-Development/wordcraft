@@ -2107,8 +2107,17 @@ impl WordApp {
             self.want_system_cjk = true;
         }
         let text: String = chars.into_iter().collect();
-        if self.canvas.ime_faces.note(wordcraft_fonts::FontDb::global(), &text, theme::comment_char_covered) {
+        if self.canvas.ime_faces.note_comment(wordcraft_fonts::FontDb::global(), &text) {
             self.styled = false;
+        }
+    }
+
+    /// The PPM build draws `text`, shown now and perhaps not in a comment yet (a draft, a composition,
+    /// a deletion), with the faces the page draws it in: from the next frame when they are new.
+    pub(crate) fn borrow_comment_faces(&mut self, ctx: &egui::Context, text: &str) {
+        if cfg!(feature = "ppm-host") && self.canvas.ime_faces.note_comment(wordcraft_fonts::FontDb::global(), text) {
+            self.styled = false;
+            ctx.request_repaint();
         }
     }
 
