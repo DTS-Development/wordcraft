@@ -583,6 +583,9 @@ mod tests {
     /// same changes, with the words the interface puts into a document in Korean.
     #[test]
     fn documents_and_changes_do_not_follow_the_interface_language() {
+        if !crate::test_alone::alone(concat!(module_path!(), "::documents_and_changes_do_not_follow_the_interface_language")) {
+            return;
+        }
         let made = |code: &str| {
             let mut a = joined();
             a.session.lock_to_host();
@@ -627,20 +630,14 @@ mod tests {
             crate::i18n::set_document(None);
             (fonts_korean, name, asian, sent, a.snapshot_bytes().unwrap().1, layout)
         };
-        // The tests alongside share the font database: once one of them adds a font or loads an
-        // installed one, fallbacks change for everyone, so all three languages are made again.
+        // The first document loads the installed fonts it asks for by name (macOS has a Nanum Gothic with
+        // hanja), and those after it can use them: it is not compared.
+        made("ko");
         let db = wordcraft_fonts::FontDb::global();
         let fonts = || (db.generation(), db.loaded_font_bytes());
-        let mut all = None;
-        for _ in 0..50 {
-            let before = fonts();
-            let these = ["ko", "en", "ja"].map(made);
-            if fonts() == before {
-                all = Some(these);
-                break;
-            }
-        }
-        let [ko, en, ja] = all.expect("the fonts settle");
+        let before = fonts();
+        let [ko, en, ja] = ["ko", "en", "ja"].map(made);
+        assert_eq!(fonts(), before, "one language loads fonts the others don't");
         assert_eq!((ko.0, ko.1.as_str(), ko.2), (true, "문서1.docx", true));
         let sent = serde_json::to_string(&ko.3).unwrap();
         for word in ["차트 제목", "범주 ", "계열 ", "참조 x"] {

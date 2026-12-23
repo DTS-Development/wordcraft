@@ -758,6 +758,9 @@ mod tests {
     /// A font added under its Korean name is stored by one name, whatever language lists it.
     #[test]
     fn a_font_added_by_its_korean_name_is_stored_alike_in_every_language() {
+        if !crate::test_alone::alone(concat!(module_path!(), "::a_font_added_by_its_korean_name_is_stored_alike_in_every_language")) {
+            return;
+        }
         // NanumGothic under names no other test uses, of the same lengths.
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ppm/fonts-ko/fonts/nanum-gothic/NanumGothic-Regular.ttf");
         let mut bytes = std::fs::read(path).unwrap();

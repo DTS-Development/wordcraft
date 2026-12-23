@@ -1618,6 +1618,9 @@ mod tests {
     /// A family shown by its local name is also found by its English name.
     #[test]
     fn font_matches_finds_a_local_name_by_its_english_name() {
+        if !crate::test_alone::alone(concat!(module_path!(), "::font_matches_finds_a_local_name_by_its_english_name")) {
+            return;
+        }
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ppm/fonts-ko/fonts/nanum-gothic/NanumGothic-Regular.ttf");
         let bytes = std::fs::read(path).unwrap();
         wordcraft_fonts::FontDb::global().install_uploaded_font("NanumGothic", &bytes).unwrap();

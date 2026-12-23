@@ -1023,6 +1023,9 @@ mod tests {
     /// is reported and the rest still go in.
     #[test]
     fn add_font_imports_every_selected_file() {
+        if !crate::test_alone::alone(concat!(module_path!(), "::add_font_imports_every_selected_file")) {
+            return;
+        }
         const ALPHA: &str = "Mfpick Alpha 1";
         const BRAVO: &str = "Mfpick Bravo 2";
         let dir = scratch("fonts");
