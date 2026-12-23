@@ -8762,6 +8762,9 @@ mod tests {
     /// inbox and is added, listed in the font menu and kept in the browser; removing it forgets it.
     #[test]
     fn a_font_picked_on_the_web_is_added_listed_and_kept() {
+        if !crate::test_alone::alone(concat!(module_path!(), "::a_font_picked_on_the_web_is_added_listed_and_kept")) {
+            return;
+        }
         const FAMILY: &str = "Aaaaaa Sans 3";
         let mut font = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/SourceSans3-Regular.ttf")).unwrap();
         let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>();

@@ -630,8 +630,8 @@ mod tests {
             crate::i18n::set_document(None);
             (fonts_korean, name, asian, sent, a.snapshot_bytes().unwrap().1, layout)
         };
-        // The first document loads the installed fonts it asks for by name (macOS has a Nanum Gothic with
-        // hanja), and those after it can use them: it is not compared.
+        // Where installed fonts are still found by name (not on macOS, see `alone`), the first document
+        // loads those it asks for and the ones after it can use them: it is not compared.
         made("ko");
         let db = wordcraft_fonts::FontDb::global();
         let fonts = || (db.generation(), db.loaded_font_bytes());
@@ -639,6 +639,8 @@ mod tests {
         let [ko, en, ja] = ["ko", "en", "ja"].map(made);
         assert_eq!(fonts(), before, "one language loads fonts the others don't");
         assert_eq!((ko.0, ko.1.as_str(), ko.2), (true, "문서1.docx", true));
+        #[cfg(target_os = "macos")]
+        assert!(ko.5.contains("FontFace(BIZ UDPGothic"), "no hanja drawn by the Japanese face is compared");
         let sent = serde_json::to_string(&ko.3).unwrap();
         for word in ["차트 제목", "범주 ", "계열 ", "참조 x"] {
             assert!(sent.contains(word), "{word}: {sent}");
