@@ -614,8 +614,13 @@ fn fallback_order(faces: &[Arc<FontFace>], exclude: u32, rtl: bool, complex: Opt
 
 /// The PPM build's Japanese face: it draws only what no other face has, those added while the app
 /// runs (an administrator's, a document's own) included, whatever their weight or slant.
-fn last_resort(f: &FontFace) -> bool {
-    cfg!(feature = "ppm-host") && f.family.eq_ignore_ascii_case("BIZ UDPGothic")
+pub fn last_resort(f: &FontFace) -> bool {
+    last_resort_family(&f.family)
+}
+
+/// [`last_resort`] by the family's name.
+pub fn last_resort_family(family: &str) -> bool {
+    cfg!(feature = "ppm-host") && family.eq_ignore_ascii_case("BIZ UDPGothic")
 }
 
 const FALLBACK_CACHE_MAX: usize = 20_000;
@@ -1548,6 +1553,14 @@ impl FontDb {
     /// fonts are cataloged and loaded lazily the first time no loaded face covers a character.
     pub fn fallback_for(&self, c: char, exclude: u32) -> Option<Arc<FontFace>> {
         self.fallback_styled(c, exclude, false, false)
+    }
+
+    /// Put `faces` in the order [`Self::fallback_for`] looks through them, so the first one with a
+    /// character is the one it picks (scripts with families of their own aside).
+    pub fn sort_by_fallback(&self, faces: &mut [Arc<FontFace>]) {
+        let loaded = self.read_faces();
+        let order: HashMap<u32, usize> = fallback_order(&loaded, u32::MAX, false, None).into_iter().enumerate().map(|(i, f)| (f.id, i)).collect();
+        faces.sort_by_key(|f| order.get(&f.id).copied().unwrap_or(usize::MAX));
     }
 
     /// [`Self::fallback_for`], preferring a bold and/or italic face of the chosen family (so

@@ -480,7 +480,8 @@ pub fn install_fonts_language_extra(
     ctx.set_fonts(fonts);
 }
 
-/// Add `faces` after every other font of the interface families.
+/// Add `faces` after every other font of the interface families, but in the `document` family before
+/// the PPM build's Japanese face, which draws only what no other face has.
 pub fn add_fallback_faces(fonts: &mut FontDefinitions, faces: &[Arc<wordcraft_fonts::FontFace>]) {
     for f in faces {
         let name = format!("fallback {} {} {}", f.family, f.style, f.id());
@@ -491,9 +492,81 @@ pub fn add_fallback_faces(fonts: &mut FontDefinitions, faces: &[Arc<wordcraft_fo
             [FontFamily::Proportional, FontFamily::Name("medium".into()), FontFamily::Name("semibold".into()), FontFamily::Name("document".into())]
         {
             if let Some(v) = fonts.families.get_mut(&fam) {
-                v.push(name.clone());
+                let end = v.len() - usize::from(fam == document(0.0).family && v.last().is_some_and(|n| *n == last_resort_name()));
+                v.insert(end, name.clone());
             }
         }
+    }
+}
+
+/// The interface font name of the face [`wordcraft_fonts::last_resort`] speaks of; empty without it.
+fn last_resort_name() -> String {
+    let face = wordcraft_fonts::CRAFT_FONTS.iter().find(|f| f.style == "Regular" && wordcraft_fonts::last_resort_family(f.family));
+    face.map(|f| format!("{} {}", f.family, f.style)).unwrap_or_default()
+}
+
+/// A character of text in the document (a composition, a comment) that the PPM build's `document`
+/// family draws with a face of its own, the last resort not counted: the document fonts may have a
+/// better one for that. Other builds leave every character to the caller.
+fn document_char_covered(c: char) -> bool {
+    if !cfg!(feature = "ppm-host") || !wordcraft_fonts::is_cjk(c) {
+        return false;
+    }
+    let mut own = wordcraft_fonts::ui_cjk_fonts_for(false, true);
+    own.retain(|f| !wordcraft_fonts::last_resort_family(f.family));
+    wordcraft_fonts::ui_uncovered_cjk(&[c.encode_utf8(&mut [0; 4])], &own).is_empty()
+}
+
+/// A character of a composition that needs no document face.
+pub fn preedit_char_covered(c: char) -> bool {
+    (c as u32) < 0x250 || document_char_covered(c)
+}
+
+/// A character of a comment that needs no document face: as [`caption_char_covered`], but the PPM
+/// build looks for the kana and hanja its Korean face lacks, as the page does.
+pub fn comment_char_covered(c: char) -> bool {
+    if cfg!(feature = "ppm-host") { preedit_char_covered(c) } else { caption_char_covered(c) }
+}
+
+/// The document faces the interface borrows ([`faces_for_preedit`]) and the characters they were
+/// looked up for, each once.
+#[derive(Default)]
+pub struct BorrowedFaces {
+    pub faces: Vec<Arc<wordcraft_fonts::FontFace>>,
+    looked: std::collections::BTreeSet<char>,
+}
+
+impl BorrowedFaces {
+    /// Borrow faces for the characters of `text` that are not `covered`. True when the interface
+    /// fonts must be installed again.
+    pub fn note(&mut self, db: &wordcraft_fonts::FontDb, text: &str, covered: impl Fn(char) -> bool) -> bool {
+        let new: String = text.chars().filter(|c| !c.is_ascii() && !c.is_whitespace() && !self.looked.contains(c) && !covered(*c)).collect();
+        if new.is_empty() {
+            return false;
+        }
+        self.looked.extend(new.chars());
+        self.borrow(db, &new)
+    }
+
+    /// Fonts were added or removed: choose again for every character looked up so far, as if they
+    /// had been there from the start. True when the choice changed.
+    pub fn fonts_changed(&mut self, db: &wordcraft_fonts::FontDb) -> bool {
+        let before: Vec<u32> = std::mem::take(&mut self.faces).iter().map(|f| f.id()).collect();
+        let looked: String = self.looked.iter().collect();
+        self.borrow(db, &looked);
+        !self.faces.iter().map(|f| f.id()).eq(before)
+    }
+
+    fn borrow(&mut self, db: &wordcraft_fonts::FontDb, text: &str) -> bool {
+        // The `document` family ends with the last resort already.
+        let there = |f: &wordcraft_fonts::FontFace| wordcraft_fonts::last_resort(f) && !last_resort_name().is_empty();
+        let new = faces_for_preedit(text, &self.faces, |_| false, |c| db.fallback_for(c, u32::MAX).filter(|f| !there(f)));
+        let added = !new.is_empty();
+        self.faces.extend(new);
+        if added && cfg!(feature = "ppm-host") {
+            db.sort_by_fallback(&mut self.faces);
+        }
+        added
     }
 }
 
@@ -507,7 +580,8 @@ pub fn caption_char_covered(c: char) -> bool {
 /// Document faces needed to draw `text` (the input method's composition, or a file name in the
 /// window caption), one for each character the interface fonts cannot draw, skipping faces in
 /// `have` (#565). Characters of the embedded interface fonts are not looked up; very large faces
-/// (system CJK collections) are left to the CJK fallback.
+/// (system CJK collections) are left to the CJK fallback. The PPM build looks up every character:
+/// a face borrowed for one may have others that the document draws with another face.
 pub fn faces_for_preedit(
     text: &str,
     have: &[Arc<wordcraft_fonts::FontFace>],
@@ -516,7 +590,7 @@ pub fn faces_for_preedit(
 ) -> Vec<Arc<wordcraft_fonts::FontFace>> {
     let mut out: Vec<Arc<wordcraft_fonts::FontFace>> = Vec::new();
     for c in text.chars().filter(|c| !c.is_ascii() && !c.is_whitespace() && !covered(*c)) {
-        if have.iter().chain(&out).any(|f| f.covers(c)) {
+        if !cfg!(feature = "ppm-host") && have.iter().chain(&out).any(|f| f.covers(c)) {
             continue;
         }
         if let Some(f) = lookup(c).filter(|f| f.data().len() <= 16 << 20 && !have.iter().chain(&out).any(|h| h.id() == f.id())) {
@@ -585,6 +659,14 @@ pub fn font_definitions_language(prefer_hans: bool, prefer_korean: bool, system_
             stack.retain(|n| !ordered.contains(n));
             stack.splice(at..at, ordered);
         }
+    }
+    // Its Japanese face goes after everything, as on the page.
+    let last = last_resort_name();
+    if crate::i18n::document().prefers_korean()
+        && let Some(at) = stack.iter().position(|n| *n == last)
+    {
+        let face = stack.remove(at);
+        stack.push(face);
     }
     fonts.families.insert(FontFamily::Name("document".into()), stack);
     // Symbols and emoji fall back to egui's defaults (kept in the families).
@@ -905,6 +987,71 @@ mod tests {
         super::add_fallback_faces(&mut defs, &got);
         assert_eq!(defs.font_data.len(), before + 1);
         assert!(defs.families[&egui::FontFamily::Proportional].last().is_some_and(|n| n.starts_with("fallback ")));
+    }
+
+    /// The family that draws each character of `text` in the `document` fonts with `borrowed` added.
+    #[cfg(feature = "ppm-host")]
+    fn drawn(borrowed: &super::BorrowedFaces, korean: bool, text: &str) -> Vec<String> {
+        let mut defs = super::font_definitions_language(false, korean, false);
+        super::add_fallback_faces(&mut defs, &borrowed.faces);
+        let stack = &defs.families[&super::document(1.0).family];
+        let has = |n: &str, c: char| {
+            use skrifa::MetadataProvider as _;
+            let d = &defs.font_data[n];
+            skrifa::FontRef::from_index(&d.font, d.index).unwrap().charmap().map(c).is_some()
+        };
+        let name = |n: &String| n.trim_start_matches("fallback ").split(" Regular").next().unwrap_or_default().to_string();
+        text.chars().map(|c| stack.iter().find(|n| has(n, c)).map(name).unwrap_or_default()).collect()
+    }
+
+    /// Compositions and comments are drawn in the faces the page uses: the Japanese face only for what
+    /// no other face has, whichever character came first and whenever an administrator's font did.
+    #[cfg(feature = "ppm-host")]
+    #[test]
+    fn borrowed_faces_match_the_page() {
+        let Some(biz) = wordcraft_fonts::CRAFT_FONTS.iter().find(|f| f.family == "BIZ UDPGothic" && f.style == "Regular") else {
+            eprintln!("skipped: built without the PPM font set (CRAFT_FONTS_DIR)");
+            return;
+        };
+        crate::i18n::set_document(crate::i18n::Lang::from_code("ko"));
+        const TEXT: &str = "가を漢字";
+        let new_db = || {
+            let db = wordcraft_fonts::FontDb::with_font_dirs(vec![]);
+            db.set_system_fallback(false);
+            db
+        };
+        let page =
+            |db: &wordcraft_fonts::FontDb| -> Vec<String> { TEXT.chars().map(|c| db.fallback_for(c, u32::MAX).unwrap().family.clone()).collect() };
+        let covered: [fn(char) -> bool; 2] = [super::preedit_char_covered, super::comment_char_covered];
+        for (covered, korean) in covered.into_iter().flat_map(|c| [(c, true), (c, false)]) {
+            for order in [&[TEXT][..], &["字漢を가"], &["漢", "を", "가字"], &["を", "가", "漢字"]] {
+                for early in [true, false] {
+                    let db = new_db();
+                    let upload = || assert_eq!(db.install_uploaded_font("Admin Font", biz.bytes).unwrap(), 1);
+                    let mut b = super::BorrowedFaces::default();
+                    if early {
+                        upload();
+                    }
+                    for text in order {
+                        b.note(&db, text, covered);
+                        assert!(!b.note(&db, text, covered), "looked up once");
+                    }
+                    if !early {
+                        let before = page(&db);
+                        assert_eq!((before[2].as_str(), before[1] == before[2]), ("BIZ UDPGothic", false), "{before:?}");
+                        assert_eq!(drawn(&b, korean, TEXT), before, "{order:?}");
+                        assert!(!b.fonts_changed(&db), "nothing came in");
+                        upload();
+                        assert!(b.fonts_changed(&db));
+                        assert!(!b.fonts_changed(&db), "chosen again once");
+                    }
+                    let want = page(&db);
+                    assert_eq!(want[2], "Admin Font");
+                    assert_eq!(drawn(&b, korean, TEXT), want, "{order:?} early={early}");
+                }
+            }
+        }
+        crate::i18n::set_document(None);
     }
 
     /// A file name in a script Inter lacks (Hebrew, Arabic, …) is drawn in the window caption,

@@ -95,7 +95,7 @@ pub struct CanvasState {
     pub ime_preedit: String,
     /// Document faces added to the interface fonts so the input method's composition (#565) and a
     /// file name in the window caption can be drawn.
-    pub(crate) ime_faces: Vec<std::sync::Arc<wordcraft_fonts::FontFace>>,
+    pub(crate) ime_faces: crate::theme::BorrowedFaces,
     pub want_focus: bool,
     pub context_issue: Option<serde_json::Value>,
     pub context_synonyms: Option<serde_json::Value>,
@@ -248,7 +248,7 @@ impl Default for CanvasState {
             widget_id: None,
             render_ms: 0.0,
             ime_preedit: String::new(),
-            ime_faces: Vec::new(),
+            ime_faces: Default::default(),
             want_focus: true,
             context_issue: None,
             context_synonyms: None,
@@ -1536,20 +1536,14 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
             } else {
                 // The composition is interface text, but it may be in a script the interface fonts lack
                 // (Bangla, Thai ...): borrow the document fonts' fallback faces, or it draws as boxes (#565).
-                let new = crate::theme::faces_for_preedit(
-                    &app.canvas.ime_preedit,
-                    &app.canvas.ime_faces,
-                    |c| (c as u32) < 0x250,
-                    |c| wordcraft_fonts::FontDb::global().fallback_for(c, u32::MAX),
-                );
-                if !new.is_empty() {
-                    app.canvas.ime_faces.extend(new);
+                let db = wordcraft_fonts::FontDb::global();
+                if app.canvas.ime_faces.note(db, &app.canvas.ime_preedit, crate::theme::preedit_char_covered) {
                     crate::theme::install_fonts_language_extra(
                         ui.ctx(),
                         app.fonts_hans,
                         app.fonts_korean,
                         app.fonts_system_cjk,
-                        &app.canvas.ime_faces,
+                        &app.canvas.ime_faces.faces,
                     );
                     ui.ctx().request_repaint();
                 }
@@ -1912,6 +1906,12 @@ fn balloons(app: &mut WordApp, ui: &mut Ui, painter: &egui::Painter, rects: &[Re
                     let head = painter.layout(author, semibold(fs), t.text, w - 16.0);
                     let mut job = egui::text::LayoutJob::simple(text.clone(), regular(fs), t.text_dim, w - 16.0);
                     if !quoted.is_empty() {
+                        // The deleted text is the document's: with the faces the page draws it in.
+                        let db = wordcraft_fonts::FontDb::global();
+                        if cfg!(feature = "ppm-host") && app.canvas.ime_faces.note(db, quoted, crate::theme::comment_char_covered) {
+                            app.styled = false;
+                            painter.ctx().request_repaint();
+                        }
                         job.append(quoted, 0.0, egui::TextFormat::simple(crate::theme::document(fs), t.text_dim));
                     }
                     let body = painter.layout_job(job);

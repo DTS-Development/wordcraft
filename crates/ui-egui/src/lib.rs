@@ -1239,6 +1239,9 @@ impl WordApp {
         }
         self.font_generation = generation;
         self.session.relayout();
+        if self.canvas.ime_faces.fonts_changed(db) {
+            self.styled = false;
+        }
         self.previews.fonts_changed(ctx, db.user_fonts().iter().flat_map(|f| f.families()));
         ctx.request_repaint();
     }
@@ -2078,11 +2081,7 @@ impl WordApp {
         if stem.chars().any(wordcraft_fonts::is_cjk) {
             self.want_system_cjk = true;
         }
-        let new = theme::faces_for_preedit(&stem, &self.canvas.ime_faces, theme::caption_char_covered, |c| {
-            wordcraft_fonts::FontDb::global().fallback_for(c, u32::MAX)
-        });
-        if !new.is_empty() {
-            self.canvas.ime_faces.extend(new);
+        if self.canvas.ime_faces.note(wordcraft_fonts::FontDb::global(), &stem, theme::caption_char_covered) {
             // Fonts are already installed for this frame's language; load the new faces too.
             self.styled = false;
         }
@@ -2091,7 +2090,7 @@ impl WordApp {
     /// Comment balloons and the Comments pane draw comment text and author names with the
     /// interface faces, which have no Arabic, Hebrew, Thai …: each such letter was drawn as a box.
     /// Borrow the document fonts' fallback faces for them, as the caption does. Looked at once per
-    /// document revision; CJK text uses the CJK UI font instead.
+    /// document revision; CJK text uses the CJK UI font instead, except in the PPM build.
     fn ensure_comment_fonts(&mut self) {
         let key = (self.session.document_id(), self.session.rev());
         if self.comment_fonts_for == Some(key) {
@@ -2108,11 +2107,7 @@ impl WordApp {
             self.want_system_cjk = true;
         }
         let text: String = chars.into_iter().collect();
-        let new = theme::faces_for_preedit(&text, &self.canvas.ime_faces, theme::caption_char_covered, |c| {
-            wordcraft_fonts::FontDb::global().fallback_for(c, u32::MAX)
-        });
-        if !new.is_empty() {
-            self.canvas.ime_faces.extend(new);
+        if self.canvas.ime_faces.note(wordcraft_fonts::FontDb::global(), &text, theme::comment_char_covered) {
             self.styled = false;
         }
     }
@@ -2303,7 +2298,7 @@ impl WordApp {
         // A host's pages hold Korean text: only its Japanese interface puts the Japanese face first.
         let korean = lang.prefers_korean() || (self.host_locked() && lang.code() != "ja");
         if !self.styled || lang.prefers_hans() != self.fonts_hans || korean != self.fonts_korean || system_cjk != self.fonts_system_cjk {
-            theme::install_fonts_language_extra(ctx, lang.prefers_hans(), korean, system_cjk, &self.canvas.ime_faces);
+            theme::install_fonts_language_extra(ctx, lang.prefers_hans(), korean, system_cjk, &self.canvas.ime_faces.faces);
             self.fonts_hans = lang.prefers_hans();
             self.fonts_korean = korean;
             self.fonts_system_cjk = system_cjk;
@@ -3112,24 +3107,24 @@ mod tests {
         latin.session.path = Some("report.docx".into());
         frame(&mut latin);
         assert!(!latin.want_system_cjk);
-        assert!(latin.canvas.ime_faces.is_empty(), "a Latin name needs no extra face");
+        assert!(latin.canvas.ime_faces.faces.is_empty(), "a Latin name needs no extra face");
 
         let mut hebrew = app();
         hebrew.session.path = Some("מסמך.docx".into());
         frame(&mut hebrew);
         let letter = 'מ';
         if wordcraft_fonts::FontDb::global().fallback_for(letter, u32::MAX).is_some_and(|f| f.data().len() <= 16 << 20) {
-            assert!(hebrew.canvas.ime_faces.iter().any(|f| f.covers(letter)), "the caption borrows a face that covers the file name");
+            assert!(hebrew.canvas.ime_faces.faces.iter().any(|f| f.covers(letter)), "the caption borrows a face that covers the file name");
         }
-        let n = hebrew.canvas.ime_faces.len();
+        let n = hebrew.canvas.ime_faces.faces.len();
         frame(&mut hebrew);
-        assert_eq!(hebrew.canvas.ime_faces.len(), n, "the face is added once");
+        assert_eq!(hebrew.canvas.ime_faces.faces.len(), n, "the face is added once");
 
         let mut cjk = app();
         cjk.session.path = Some("文档.docx".into());
         frame(&mut cjk);
         assert!(cjk.want_system_cjk, "a CJK file name loads the CJK UI font");
-        assert!(cjk.canvas.ime_faces.is_empty(), "CJK collections are not copied into the fallback list");
+        assert!(cjk.canvas.ime_faces.faces.is_empty(), "CJK collections are not copied into the fallback list");
     }
 
     /// Comment balloons draw comment text and author names with the interface faces, which have
@@ -3146,7 +3141,7 @@ mod tests {
         latin.run("select.text", json!({"text": "Scope"})).unwrap();
         latin.run("review.newComment", json!({"text": "Please check"})).unwrap();
         frame(&mut latin);
-        assert!(latin.canvas.ime_faces.is_empty(), "a Latin comment needs no extra face");
+        assert!(latin.canvas.ime_faces.faces.is_empty(), "a Latin comment needs no extra face");
 
         let mut arabic = app();
         arabic.run("text.insert", json!({"text": "Scope of works"})).unwrap();
@@ -3155,11 +3150,34 @@ mod tests {
         frame(&mut arabic);
         let letter = 'ن';
         if wordcraft_fonts::FontDb::global().fallback_for(letter, u32::MAX).is_some_and(|f| f.data().len() <= 16 << 20) {
-            assert!(arabic.canvas.ime_faces.iter().any(|f| f.covers(letter)), "the balloons borrow a face that covers the comment");
+            assert!(arabic.canvas.ime_faces.faces.iter().any(|f| f.covers(letter)), "the balloons borrow a face that covers the comment");
         }
-        let n = arabic.canvas.ime_faces.len();
+        let n = arabic.canvas.ime_faces.faces.len();
         frame(&mut arabic);
-        assert_eq!(arabic.canvas.ime_faces.len(), n, "the face is added once");
+        assert_eq!(arabic.canvas.ime_faces.faces.len(), n, "the face is added once");
+    }
+
+    /// Kana in a comment borrow the face the page draws them in, once.
+    #[cfg(feature = "ppm-host")]
+    #[test]
+    fn kana_in_a_comment_borrow_the_pages_face() {
+        let face = wordcraft_fonts::FontDb::global().fallback_for('を', u32::MAX);
+        let Some(face) = face.filter(|f| !wordcraft_fonts::last_resort(f) && f.data().len() <= 16 << 20) else {
+            eprintln!("skipped: built without the PPM font set (CRAFT_FONTS_DIR)");
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut a = app();
+        a.run("text.insert", json!({"text": "Scope of works"})).unwrap();
+        a.run("select.text", json!({"text": "Scope"})).unwrap();
+        a.run("review.newComment", json!({"text": "を漢字 가"})).unwrap();
+        let mut frame = || {
+            ctx.run_ui(egui::RawInput::default(), |ui| a.logic(ui.ctx())).drop_without_applying_deltas();
+            a.canvas.ime_faces.faces.iter().map(|f| f.family.clone()).collect::<Vec<_>>()
+        };
+        let first = frame();
+        assert!(first.contains(&face.family), "{first:?}");
+        assert_eq!(frame(), first, "added once");
     }
 
     fn app() -> WordApp {
