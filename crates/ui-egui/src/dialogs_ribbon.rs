@@ -80,7 +80,7 @@ fn change(app: &mut WordApp, f: &mut RibbonForm, params: Value) -> Option<Value>
 }
 
 fn label_of(app: &WordApp, id: &str) -> String {
-    app.session.registry.get(id).map_or_else(|| id.to_string(), |s| tl!(s.label).to_string())
+    app.session.registry.get(id).map_or_else(|| id.to_string(), |s| crate::i18n::tc(s.id, s.label).to_string())
 }
 
 /// The dialog body; true closes it.

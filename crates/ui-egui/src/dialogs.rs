@@ -2628,7 +2628,7 @@ fn body(app: &mut WordApp, ui: &mut Ui, d: &mut Dialog) -> bool {
             let mut run: Option<&str> = enter.then(|| hits.first().map(|c| c.id)).flatten();
             for c in &hits {
                 let sc = crate::widgets::shortcut_text(app, c.id);
-                let label = format!("{}   —   {}", tl!(c.label), crate::i18n::location(c.location));
+                let label = format!("{}   —   {}", crate::i18n::tc(c.id, c.label), crate::i18n::location(c.location));
                 if ui.add(egui::Button::new(label).shortcut_text(sc).min_size(vec2(380.0, 0.0))).clicked() {
                     run = Some(c.id);
                 }
@@ -3812,7 +3812,7 @@ fn command_matches(c: &wordcraft_engine::CommandSpec, query: &str) -> bool {
         c.label.to_lowercase(),
         c.location.to_lowercase(),
         c.id.to_lowercase(),
-        crate::i18n::lowercase(tl!(c.label)),
+        crate::i18n::lowercase(crate::i18n::tc(c.id, c.label)),
         crate::i18n::lowercase(&crate::i18n::location(c.location))
     );
     query.split_whitespace().all(|w| hay.contains(&w.to_lowercase()) || hay.contains(&crate::i18n::lowercase(w)))

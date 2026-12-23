@@ -558,7 +558,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
 fn custom_groups(app: &mut WordApp, ui: &mut Ui, groups: &[wordcraft_engine::ribbon::CustomGroup]) {
     for g in groups {
         let ids: Vec<(&str, String)> =
-            g.commands.iter().filter_map(|id| app.session.registry.get(id).map(|s| (s.id, tl!(s.label).to_string()))).collect();
+            g.commands.iter().filter_map(|id| app.session.registry.get(id).map(|s| (s.id, crate::i18n::tc(s.id, s.label).to_string()))).collect();
         crate::widgets::group_titled(ui, &g.name, &g.name, None, app, |ui, app| {
             if ids.len() <= 3 {
                 for (id, label) in &ids {
@@ -644,7 +644,7 @@ pub(crate) fn size_menu(ui: &mut Ui, app: &mut WordApp) {
 }
 
 pub(crate) fn mi(ui: &mut Ui, app: &mut WordApp, label: &str, id: &str, params: Value) {
-    mi_text(ui, app, tl!(label), id, params);
+    mi_text(ui, app, crate::i18n::tc(id, label), id, params);
 }
 
 /// [`mi`] with a drawn icon before the label.
@@ -892,7 +892,7 @@ fn mi_check(ui: &mut Ui, app: &mut WordApp, label: &str, checked: bool, id: &str
     let mark = egui::RichText::new("✓");
     let mark = if checked { mark } else { mark.color(egui::Color32::TRANSPARENT) };
     let enabled = crate::widgets::enabled(app, id);
-    let resp = ui.add_enabled(enabled, egui::Button::new((mark, tl!(label))).selected(checked).min_size(vec2(200.0, 0.0)));
+    let resp = ui.add_enabled(enabled, egui::Button::new((mark, crate::i18n::tc(id, label))).selected(checked).min_size(vec2(200.0, 0.0)));
     if resp.clicked() {
         crate::widgets::run_from_ribbon(app, id, params);
         ui.close();
@@ -3195,6 +3195,89 @@ mod tests {
         tall.sort();
         tall.dedup();
         assert!(tall.is_empty(), "groups taller than the ribbon: {tall:#?}");
+    }
+
+    /// One English label, several meanings: Japanese words each command's own (Update Table is for
+    /// the contents, the figures and the authorities; Effects is also a Font dialog heading). Korean
+    /// and English read as before.
+    #[test]
+    fn shared_labels_are_worded_for_their_command() {
+        use egui_kittest::kittest::Queryable;
+        let app = WordApp::new(Session::new(wordcraft_engine::sample::sample_document()), crate::Services::default());
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(2560.0, 900.0)).build_ui_state(
+            |ui, app: &mut WordApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        let mut wrong = Vec::new();
+        // Language, tab, the button whose menu opens ("" = none), and how often each text is drawn.
+        type Case = (&'static str, &'static str, &'static str, &'static [(&'static str, usize)]);
+        let cases: [Case; 12] = [
+            ("ja", "References", "", &[("目次の更新", 1), ("図表目次の更新", 1), ("引用文献一覧の更新", 1)]),
+            ("ko", "References", "", &[("표 업데이트", 3)]),
+            ("en", "References", "", &[("Update Table", 3)]),
+            ("ja", "Design", "", &[("効果", 1), ("文字飾り", 0)]),
+            ("ko", "Design", "", &[("효과", 1)]),
+            ("en", "Design", "", &[("Effects", 1)]),
+            ("ja", "Design", "Paragraph Spacing", &[("広め", 1), ("2 行", 1), ("開く", 0), ("二重線", 0)]),
+            ("ko", "Design", "Paragraph Spacing", &[("열기", 1), ("이중선", 1)]),
+            ("ja", "Layout", "Breaks", &[("段", 1), ("次のページから開始", 1), ("現在の位置から開始", 1)]),
+            ("ja", "Layout", "Line Numbers", &[("連続番号", 1), ("現在の位置から開始", 0)]),
+            ("ko", "Layout", "Line Numbers", &[("연속", 1)]),
+            ("en", "Layout", "Line Numbers", &[("Continuous", 1)]),
+        ];
+        for (lang, tab, menu, texts) in cases {
+            h.state_mut().run("ui.language", json!({"value": lang})).unwrap();
+            h.state_mut().run("ui.tab", json!({"tab": tab})).unwrap();
+            h.run_steps(3);
+            if !menu.is_empty() {
+                h.get_by_label(tl!(menu)).click();
+                h.run_steps(3);
+            }
+            let mut drawn = Vec::new();
+            for s in &h.output().shapes {
+                shape_texts(&s.shape, &mut drawn);
+            }
+            for (text, times) in texts {
+                let n = drawn.iter().filter(|d| d.trim_start_matches('✓').trim() == *text).count();
+                if n != *times {
+                    wrong.push(format!("{lang} {tab} {menu}: {text:?} drawn {n} times, not {times}"));
+                }
+            }
+            if !menu.is_empty() {
+                h.key_press(egui::Key::Escape);
+                h.run_steps(3);
+            }
+        }
+        // Lookups the tabs above don't show: outline view, text wrapping, and the plain wording left
+        // for the other places (Font dialog, page navigation, table column, drawing canvas).
+        let ja = crate::i18n::Lang::from_code("ja").unwrap();
+        for (id, label, want) in [
+            ("outline.expand", "Expand", "展開"),
+            ("canvas.expand", "Expand", "拡大"),
+            ("arrange.wrap", "Tight", "外周"),
+            ("design.paragraphSpacing", "Tight", "狭い"),
+            ("", "Effects", "文字飾り"),
+            ("", "Next Page", "次のページ"),
+            ("", "Column", "列"),
+        ] {
+            let got = crate::i18n::trc(ja, id, label);
+            if got != want {
+                wrong.push(format!("{id} {label}: {got:?}, not {want:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    fn shape_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| shape_texts(s, out)),
+            _ => {}
+        }
     }
 
     /// #897: the tabs that didn't fit were drawn under Comments / Editing / Share, so at 1280 pt

@@ -215,7 +215,7 @@ fn line_numbers_ui(app: &mut WordApp, ui: &mut Ui, f: &mut LineNumbersForm) -> b
         });
         heading(ui, "Numbering:");
         for (v, l) in [("restartPage", "Restart Each Page"), ("restartSection", "Restart Each Section"), ("continuous", "Continuous")] {
-            ui.radio_value(&mut f.restart, v.to_string(), tl!(l));
+            ui.radio_value(&mut f.restart, v.to_string(), crate::i18n::tc("layout.lineNumbers", l));
         }
     });
     let (ok, cancel) = buttons(ui, "OK", true);

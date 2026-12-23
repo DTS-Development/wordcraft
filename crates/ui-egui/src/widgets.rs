@@ -251,7 +251,7 @@ fn big_button(ui: &mut Ui, app: &mut WordApp, icon: &str, label: &str, id: &str,
     if app.host_refusal(id, &params).is_err() {
         return ui.allocate_response(vec2(0.0, 0.0), Sense::hover());
     }
-    let label = tl!(label);
+    let label = crate::i18n::tc(id, label);
     let t = Tokens::get(ui.ctx());
     let galley_w =
         label.split('\n').map(|l| ui.ctx().fonts_mut(|f| f.layout_no_wrap(l.to_string(), regular(11.5), t.text).size().x)).fold(0.0, f32::max);
@@ -282,7 +282,7 @@ pub fn small(ui: &mut Ui, app: &mut WordApp, icon: &str, label: Option<&str>, ti
     if app.host_refusal(id, &params).is_err() {
         return ui.allocate_response(vec2(0.0, 0.0), Sense::hover());
     }
-    let (label, tip) = (label.map(|l| tl!(l)), tl!(tip));
+    let (label, tip) = (label.map(|l| crate::i18n::tc(id, l)), crate::i18n::tc(id, tip));
     // A compact group (#662) shows only the icon; the tooltip keeps the name.
     let label = label.filter(|_| !crate::ribbon_fit::compact(ui.ctx()));
     let t = Tokens::get(ui.ctx());

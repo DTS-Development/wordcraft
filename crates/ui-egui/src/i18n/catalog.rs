@@ -23,7 +23,21 @@ pub struct Entry {
 /// - `template`: the name of a built-in document template (Home and New), which may need other
 ///   wording than the same English word elsewhere (the "Letter" template and the "Letter" paper
 ///   size); it falls back to the plain entry.
-pub const CONTEXTS: &[&str] = &["preview", "template"];
+/// - a command id: a ribbon button, menu item or command name whose English label means something
+///   else elsewhere ("Update Table" of figures, a page-break "Continuous" and a line-number one);
+///   it falls back to the plain entry.
+pub const CONTEXTS: &[&str] = &[
+    "preview",
+    "template",
+    "arrange.wrap",
+    "design.effects",
+    "design.paragraphSpacing",
+    "layout.break",
+    "layout.lineNumbers",
+    "outline.expand",
+    "references.updateAuthorities",
+    "references.updateFigures",
+];
 
 /// A parsed catalog. Values are owned for the life of the process (catalogs are built once).
 #[derive(Debug, Default)]
@@ -137,6 +151,10 @@ impl Catalog {
 
     /// The entry for `s` in `context`, else the plain one.
     pub fn in_context(&self, context: &str, s: &str) -> Option<&str> {
+        // Ribbon buttons ask with their command id every frame; most ids are no context.
+        if !CONTEXTS.contains(&context) {
+            return self.plain(s);
+        }
         self.contextual.get(&(context.to_string(), s.to_string())).map(String::as_str).or_else(|| self.plain(s))
     }
 }

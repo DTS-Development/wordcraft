@@ -66,7 +66,7 @@ pub(crate) fn commands(app: &WordApp, category: &str) -> Vec<(&'static str, Stri
         .all()
         .iter()
         .filter(|s| category == ALL || s.location.split(" › ").next() == Some(category))
-        .map(|s| (s.id, tl!(s.label).to_string()))
+        .map(|s| (s.id, crate::i18n::tc(s.id, s.label).to_string()))
         .collect();
     out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then(a.0.cmp(b.0)));
     out
@@ -202,7 +202,7 @@ pub fn customize_keyboard(app: &mut WordApp, ui: &mut Ui, f: &mut KeyboardForm) 
             ui.add_space(4.0);
             if !f.pressed.is_empty() {
                 let owner = match app.session.keymap.resolve(&reg, &f.pressed) {
-                    Some(s) => crate::i18n::fmt(tl!("Now used by {command}"), &[("command", tl!(s.label))]),
+                    Some(s) => crate::i18n::fmt(tl!("Now used by {command}"), &[("command", crate::i18n::tc(s.id, s.label))]),
                     None => tl!("Not used by any command").to_string(),
                 };
                 ui.label(owner);

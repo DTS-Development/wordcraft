@@ -280,7 +280,8 @@
 	Color	色
 	Color:	色:
 	Colors	配色
-	Column	段
+	Column	列
+layout.break	Column	段
 	Column Break	段区切り
 	Columns	段組み
 	Combine	組み込み
@@ -293,6 +294,7 @@
 	Compare	比較
 	Compress Pictures	図の圧縮
 	Continuous	現在の位置から開始
+layout.lineNumbers	Continuous	連続番号
 	Convert	変換
 	Convert Text to Table	文字列を表にする
 	Convert Text to Table…	文字列を表にする…
@@ -363,6 +365,7 @@
 	Dot-dash	一点鎖線
 	Dotted	点線
 	Double	二重線
+design.paragraphSpacing	Double	2 行
 	Double Spacing	2 行
 	Double Strikethrough	二重取り消し線
 	Double Underline	二重下線
@@ -382,6 +385,7 @@
 	Editing — edit the document directly	編集 — 文書を直接編集します
 	Editor	エディター
 	Effects	文字飾り
+design.effects	Effects	効果
 	Emboss	浮き出し
 	Encrypt with Password	パスワードを使用して暗号化
 	English (United States)	英語（米国）
@@ -590,7 +594,8 @@
 	Next Change	次の変更箇所
 	Next Comment	次のコメント
 	Next Footnote	次の脚注
-	Next Page	次のページから開始
+	Next Page	次のページ
+layout.break	Next Page	次のページから開始
 	Next Record	次のレコード
 	Next Section	次へ
 	No Border	枠なし
@@ -619,6 +624,7 @@
 	One Page	1 ページ
 	Only web (http, https) and email (mailto) links can be followed	開けるのは Web（http、https）とメール（mailto）のリンクだけです
 	Open	開く
+design.paragraphSpacing	Open	広め
 	OpenDocument Text (*.odt)	OpenDocument テキスト (*.odt)
 	Optional Hyphen	任意指定のハイフン
 	Copyright Sign	著作権記号
@@ -908,6 +914,7 @@
 	Thick	太線
 	Three	3 段
 	Tight	狭い
+arrange.wrap	Tight	外周
 	Top Border	上罫線
 	Top Margin	上余白
 	Top of Page	ページの上部
@@ -938,6 +945,8 @@
 	Update Index	索引の更新
 	Update Style to Match Selection	選択箇所と一致するようにスタイルを更新
 	Update Table	目次の更新
+references.updateFigures	Update Table	図表目次の更新
+references.updateAuthorities	Update Table	引用文献一覧の更新
 	Update Table of Figures	図表目次の更新
 	Update to Match	一致するように更新
 	Update to Match Selection	選択箇所と一致するように更新
@@ -1654,6 +1663,7 @@
 	New Drawing Canvas	新しい描画キャンバス
 	Fit	サイズに合わせる
 	Expand	拡大
+outline.expand	Expand	展開
 	Scale Drawing	描画の拡大縮小
 	Canvas Member	キャンバス内の図形
 	Arrows	矢印

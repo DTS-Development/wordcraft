@@ -21,7 +21,8 @@
 //!
 //! # Looking strings up
 //! - [`tl!`](crate::tl) / [`t`]: a string in the current language. [`tr`]: in a given one.
-//! - [`tc`] / [`trc`]: worded for a context (`preview`), for text that must fit a tight spot.
+//! - [`tc`] / [`trc`]: worded for a context (`preview`), for text that must fit a tight spot, or
+//!   for a command id, when one English label names different things (`catalog::CONTEXTS`).
 //! - [`location`]: a ribbon location such as `Home › Font`, segment by segment.
 //! - [`fmt`]: fill `{name}` placeholders after a lookup; translators may reorder them.
 

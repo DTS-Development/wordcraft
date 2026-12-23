@@ -425,7 +425,7 @@ impl WordApp {
         }
         if let Some(why) = self.host_sync.lease_denied.clone() {
             // Named as the ribbon and menus name it.
-            let name = self.session.registry.get(id).map_or_else(|| id.to_string(), |spec| tl!(spec.label).to_string());
+            let name = self.session.registry.get(id).map_or_else(|| id.to_string(), |spec| crate::i18n::tc(spec.id, spec.label).to_string());
             self.status(crate::i18n::fmt(tl!("{id} could not run: {why}."), &[("id", &name), ("why", &why)]));
             return false;
         }

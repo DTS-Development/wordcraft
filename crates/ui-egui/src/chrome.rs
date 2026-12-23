@@ -57,7 +57,7 @@ fn quick_access(ui: &mut Ui, app: &mut WordApp) {
             "edit.undo" => crate::i18n::prefixed("Undo", app.session.undo_label().unwrap_or("")),
             "edit.redo" => tl!("Redo").to_string(),
             "file.save" => tl!("Save").to_string(),
-            _ => app.session.registry.get(id).map(|s| tl!(s.label).to_string()).unwrap_or_default(),
+            _ => app.session.registry.get(id).map(|s| crate::i18n::tc(s.id, s.label).to_string()).unwrap_or_default(),
         };
         let enabled = qat_enabled(app, id);
         let resp = qat_button(ui, app, crate::widgets::command_icon(id), &tip, id, enabled);
@@ -193,7 +193,7 @@ pub(crate) fn qat_menu(ui: &mut Ui, app: &mut WordApp) {
     ui.label(egui::RichText::new(tl!("Customize Quick Access Toolbar")).font(semibold(12.0)));
     ui.separator();
     for id in QAT_MENU {
-        let Some(label) = app.session.registry.get(id).map(|s| tl!(s.label).to_string()) else { continue };
+        let Some(label) = app.session.registry.get(id).map(|s| crate::i18n::tc(s.id, s.label).to_string()) else { continue };
         let on = app.session.ribbon.qat().contains(&id);
         let mark = egui::RichText::new("✓");
         let mark = if on { mark } else { mark.color(egui::Color32::TRANSPARENT) };
