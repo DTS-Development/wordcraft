@@ -2288,3 +2288,456 @@
 	Type a size in any unit, such as 5 cm or 300 px. The other side follows, so the picture keeps its proportions.	5 cm や 300 px など、任意の単位でサイズを入力します。もう一方の辺も合わせて変わるため、図の縦横比は保たれます。
 
 	Import…	インポート…
+	Wildcards (regex)	ワイルドカード (正規表現)
+	➕ New comment	➕ 新しいコメント
+	📂  Browse…	📂  参照…
+	Track\nChanges	変更履歴\nの記録
+	Track\nChanges ✓	変更履歴\nの記録 ✓
+	Possible spelling mistake	スペルミスの可能性
+	Extra space	余分なスペース
+	Capitalize the first word of a sentence	文の先頭の単語は大文字で始めます
+	Remove the space before the punctuation	句読点の前のスペースを削除します
+	Use "an" before a vowel sound	母音の前では "an" を使います
+	Use "a" before a consonant sound	子音の前では "a" を使います
+	The spelling and grammar check is complete.	スペルチェックと文章校正が完了しました。
+	Book Title	書名
+	Category	分類
+	Contributors	貢献者
+	Emphasis	強調
+	Endnote Reference	文末脚注参照
+	Endnote Text	文末脚注文字列
+	Footnote Reference	脚注参照
+	Footnote Text	脚注文字列
+	Hyperlink	ハイパーリンク
+	Intense Emphasis	強い強調
+	Intense Quote	強い引用
+	Intense Reference	強い参照
+	Keywords	キーワード
+	No Spacing	間隔なし
+	Quote	引用
+	Strong	太字強調
+	Subject	件名
+	Subtitle	副題
+	Subtle Emphasis	控えめな強調
+	Subtle Reference	控えめな参照
+	TOC Heading	目次の見出し
+	TOC {n}	目次 {n}
+	List Paragraph	リスト段落
+	Models	モデル
+	AaBbCcDd	AaBbCcDd
+	Annotation Reference	コメント参照
+	Annotation Subject	コメント件名
+	Annotation Text	コメント文字列
+	Body text in a short paragraph to show spacing.	間隔を確かめるための短い段落の本文です。
+	Default Paragraph Font	既定の段落フォント
+	Envelope Address	封筒の宛先
+	Envelope Return	封筒の差出人
+	Index Heading	索引の見出し
+	Index {n}	索引 {n}
+	Line Number	行番号
+	Normal	標準
+	Normal Indent	標準インデント
+	Normal Table	標準の表
+	Table Grid	表 (格子)
+	Table of Figures	図表目次
+	TOA Heading	引用文献一覧の見出し
+	Good evening	こんばんは
+	Good morning	おはようございます
+	Good afternoon	こんにちは
+	tOGGLE cASE	大文字/小文字の切り替え
+	ASAP	至急
+	CONFIDENTIAL	社外秘
+	DO NOT COPY	複製禁止
+	DRAFT	下書き
+	SAMPLE	サンプル
+	URGENT	緊急
+	Plain Table 1	標準の表 1
+	Grid Table 1 Light	グリッド (表) 1 淡色
+	Convert between built-up and linear form	2 次元形式と線形形式を切り替える
+	Justification of a display equation	別行の数式の配置
+	Number the equation; the number sits at the right margin (or type # then the number)	数式に番号を付けます。番号は右余白に置かれます (# に続けて番号を入力することもできます)
+	Show the equation in the line of text	数式を文字列の行内に表示
+	Show the equation on a line of its own	数式を独立した行に表示
+	Type equations in LaTeX	数式を LaTeX で入力
+	Type equations in the linear format (UnicodeMath)	数式を線形形式 (UnicodeMath) で入力
+	Type normal (non-math) text in the equation	数式の中に通常の (数式でない) 文字列を入力
+	Sides of a right triangle	直角三角形の辺
+	Circle area from its radius	半径から求める円の面積
+	Roots of ax²+bx+c	ax²+bx+c の根
+	Binomial expansion of (x+a)ⁿ	(x+a)ⁿ の二項展開
+	Power series of (1+x)ⁿ	(1+x)ⁿ のべき級数
+	Euler's identity	オイラーの等式
+	Derivative as a limit	極限で表した導関数
+	Exponential series	指数級数
+	Integral of e^(−x²)	e^(−x²) の積分
+	Sine and cosine series of f(x)	f(x) の正弦・余弦級数
+	Sum or difference of sines	正弦の和または差
+	Sum of cosines	余弦の和
+	Normal probability density	正規分布の確率密度
+	Bayes' rule	ベイズの定理
+	Accents	アクセント
+	Basic Math	基本数学
+	Boxed Formulas	囲み数式
+	Cases and Stacks	場合分けと積み重ね
+	Common Accent Objects	よく使うアクセント
+	Common Brackets	よく使うかっこ
+	Common Fractions	よく使う分数
+	Common Functions	よく使う関数
+	Common Large Operators	よく使う大型演算子
+	Common Operator Structures	よく使う演算子構造
+	Common Operators	よく使う演算子
+	Common Radicals	よく使う根号
+	Common Subscripts and Superscripts	よく使う下付き・上付き文字
+	Contour Integrals	周回積分
+	Differentials	微分
+	Dots	点
+	Empty Matrices	空の行列
+	Functions	関数
+	Geometry	幾何学
+	Greek Letters	ギリシャ文字
+	Hyperbolic Functions	双曲線関数
+	Identity Matrices	単位行列
+	Integrals	積分
+	Inverse Functions	逆関数
+	Inverse Hyperbolic Functions	逆双曲線関数
+	Letter-Like Symbols	文字様記号
+	Matrices with Brackets	かっこ付き行列
+	Negated Relations	否定の関係記号
+	Operator Structures	演算子構造
+	Operators	演算子
+	Other Large Operators	その他の大型演算子
+	Overbars and Underbars	上線と下線
+	Products and Coproducts	積と余積
+	Radicals	根号
+	Scripts	上付き・下付き文字
+	Single Brackets	片側のかっこ
+	Sparse Matrices	疎行列
+	Subscripts and Superscripts	下付き・上付き文字
+	Summations	総和
+	Trigonometric Functions	三角関数
+	Unions and Intersections	和集合と共通部分
+	2×2 Determinant	2×2 行列式
+	2×2 Identity Matrix	2×2 単位行列
+	2×2 Identity Matrix (sparse)	2×2 単位行列 (疎)
+	3×3 Identity Matrix	3×3 単位行列
+	3×3 Identity Matrix (sparse)	3×3 単位行列 (疎)
+	2×2 Matrix in Brackets	角かっこ付き 2×2 行列
+	2×2 Matrix in Double Bars	二重縦線付き 2×2 行列
+	2×2 Matrix in Parentheses	丸かっこ付き 2×2 行列
+	n×n Identity Matrix	n×n 単位行列
+	n×n Matrix	n×n 行列
+	A xor B	A xor B
+	Absolute value cases	絶対値の場合分け
+	Acute	アキュート (´)
+	Grave	グレーブ (`)
+	Breve	ブレーブ
+	Check	ハーチェク (ˇ)
+	Hat	ハット (^)
+	Tilde	チルダ (~)
+	Dot	ドット
+	Double Dot	二重ドット
+	Triple Dot	三重ドット
+	Double Bar	二重線
+	Overbar	上線
+	Underbar	下線
+	Overbrace	上波かっこ
+	Underbrace	下波かっこ
+	Angle Brackets	山かっこ
+	Angle Brackets with Separator	区切り付き山かっこ
+	Angle Brackets with Two Separators	区切り 2 つ付き山かっこ
+	Baseline Dots	ベースラインの点
+	Binomial Coefficient	二項係数
+	Binomial Coefficient (angle)	二項係数 (山かっこ)
+	Binomial Coefficient with Angle Brackets	山かっこ付き二項係数
+	Boxed Formula	囲み数式
+	Boxed Formula (example)	囲み数式 (例)
+	Braces	波かっこ
+	Braces with Separator	区切り付き波かっこ
+	Brackets	角かっこ
+	Brackets with Separators	区切り付き角かっこ
+	Cases (Three Conditions)	場合分け (条件 3 つ)
+	Cases (Two Conditions)	場合分け (条件 2 つ)
+	Ceiling	天井関数
+	Floor	床関数
+	Change in y over change in x	x の変化量に対する y の変化量
+	Circled Dot	丸囲みドット
+	Circled Plus	丸囲みプラス
+	Circled Times	丸囲み乗算記号
+	Colon Equal	コロン付き等号
+	Cosine 2x	コサイン 2x
+	Cube Root	立方根
+	Delta Equal To	デルタ付き等号
+	Delta over arrow	矢印の上のデルタ
+	Diagonal Dots	斜めの点
+	Differential	微分
+	Differential theta	微分 θ
+	Differential x	微分 x
+	Differential y	微分 y
+	Double Left Arrow with Text Above	上に文字列のある左向き二重矢印
+	Double Left Arrow with Text Below	下に文字列のある左向き二重矢印
+	Double Left Right Arrow with Text Above	上に文字列のある左右二重矢印
+	Double Left Right Arrow with Text Below	下に文字列のある左右二重矢印
+	Double Right Arrow with Text Above	上に文字列のある右向き二重矢印
+	Double Right Arrow with Text Below	下に文字列のある右向き二重矢印
+	Double Square Brackets	二重角かっこ
+	Double Vertical Bars	二重縦線
+	Double summation	二重総和
+	Equal Equal	二重等号
+	Equal by Definition	定義による等号
+	Exponential	指数関数
+	Grouping Character Above	上のグループ文字
+	Grouping Character Below	下のグループ文字
+	Hypotenuse	斜辺
+	Left Arrow with Text Above	上に文字列のある左向き矢印
+	Left Arrow with Text Below	下に文字列のある左向き矢印
+	Right Arrow with Text Above	上に文字列のある右向き矢印
+	Right Arrow with Text Below	下に文字列のある右向き矢印
+	Left Bracket Twice	左角かっこ 2 つ
+	Right Bracket Twice	右角かっこ 2 つ
+	Left Right Arrow Above	上の左右矢印
+	Left Right Arrow with Text Above	上に文字列のある左右矢印
+	Left Right Arrow with Text Below	下に文字列のある左右矢印
+	Left Subscript-Superscript	左側の下付き・上付き文字
+	Leftwards Arrow Above	上の左向き矢印
+	Leftwards Harpoon Above	上の左向き片矢印
+	Rightwards Arrow Above	上の右向き矢印
+	Rightwards Harpoon Above	上の右向き片矢印
+	Limit	極限
+	Limit Example	極限の例
+	Linear Fraction	横書きの分数
+	Logarithm	対数
+	Logarithm with Base	底のある対数
+	Natural Logarithm	自然対数
+	Maximum	最大値
+	Maximum Example	最大値の例
+	Minimum	最小値
+	Measured By	測度による等号
+	Midline Dots	中央の点
+	Minus Equal	マイナス付き等号
+	Plus Equal	プラス付き等号
+	One half	2 分の 1
+	Outward Brackets	外向き角かっこ
+	Parentheses	丸かっこ
+	Parentheses with Separator	区切り付き丸かっこ
+	Partial Differential	偏微分
+	Pi Over 2	2 分のパイ
+	Product of A	A の積
+	Quadratic Root	2 次方程式の根号
+	Square Root	平方根
+	Radical with Degree	次数付き根号
+	Square Root with Degree	次数付き平方根
+	Sine theta	サイン θ
+	Single Left Angle	左山かっこのみ
+	Single Left Bar	左縦線のみ
+	Single Left Brace	左波かっこのみ
+	Single Left Bracket	左角かっこのみ
+	Single Left Parenthesis	左丸かっこのみ
+	Single Right Brace	右波かっこのみ
+	Single Right Bracket	右角かっこのみ
+	Single Right Parenthesis	右丸かっこのみ
+	Skewed Fraction	斜めの分数
+	Small change	微小変化
+	Square Union	角型の和集合
+	Stack Object	積み重ね
+	Stack Object (Three)	積み重ね (3 つ)
+	Stacked Fraction	縦書きの分数
+	Stacked, no bar	積み重ね (横線なし)
+	Subscript-Superscript	下付き・上付き文字
+	Summation from 0 to n	0 から n までの総和
+	Summation over binomials	二項係数の総和
+	Tangent formula	正接の公式
+	Text over Colon Equal	コロン付き等号の上の文字列
+	Text over Equal	等号の上の文字列
+	Union of intersections	共通部分の和集合
+	Union with Plus	プラス付き和集合
+	Up Diagonal Dots	右上がりの点
+	Vector A	ベクトル A
+	Vector AB	ベクトル AB
+	Vertical Bars	縦線
+	Vertical Dots	縦の点
+	Yields	生成
+	x bar	x バー
+	All - Linear	すべて - 線形形式
+	All - Professional	すべて - 2 次元形式
+	Current - Linear	現在 - 線形形式
+	Current - Professional	現在 - 2 次元形式
+	Centered as Group	グループとして中央揃え
+	✓ None	✓ なし
+	Typing	入力
+	Grid Table 4 – Blue	グリッド (表) 4 – 青
+	List Table 3 – Blue	一覧 (表) 3 – 青
+	Grid Table 4 – Green	グリッド (表) 4 – 緑
+	List Table 3 – Green	一覧 (表) 3 – 緑
+	Grid Table 4 – Orange	グリッド (表) 4 – オレンジ
+	List Table 3 – Orange	一覧 (表) 3 – オレンジ
+	Grid Table 4 – Purple	グリッド (表) 4 – 紫
+	List Table 3 – Purple	一覧 (表) 3 – 紫
+	Level 1	レベル 1
+	Change to Level 1	レベル 1 に変更
+	Level 2	レベル 2
+	Change to Level 2	レベル 2 に変更
+	Level 3	レベル 3
+	Change to Level 3	レベル 3 に変更
+	Level 4	レベル 4
+	Change to Level 4	レベル 4 に変更
+	Level 5	レベル 5
+	Change to Level 5	レベル 5 に変更
+	Level 6	レベル 6
+	Change to Level 6	レベル 6 に変更
+	Level 7	レベル 7
+	Change to Level 7	レベル 7 に変更
+	Level 8	レベル 8
+	Change to Level 8	レベル 8 に変更
+	Level 9	レベル 9
+	Change to Level 9	レベル 9 に変更
+	1×2 Empty Matrix	1×2 の空の行列
+	1×3 Empty Matrix	1×3 の空の行列
+	2×1 Empty Matrix	2×1 の空の行列
+	2×2 Empty Matrix	2×2 の空の行列
+	2×3 Empty Matrix	2×3 の空の行列
+	3×1 Empty Matrix	3×1 の空の行列
+	3×2 Empty Matrix	3×2 の空の行列
+	3×3 Empty Matrix	3×3 の空の行列
+	Cosecant Function	余割関数
+	Hyperbolic Cosecant Function	双曲線余割関数
+	Inverse Cosecant Function	逆余割関数
+	Inverse Hyperbolic Cosecant Function	逆双曲線余割関数
+	Cosine Function	余弦関数
+	Hyperbolic Cosine Function	双曲線余弦関数
+	Inverse Cosine Function	逆余弦関数
+	Inverse Hyperbolic Cosine Function	逆双曲線余弦関数
+	Cotangent Function	余接関数
+	Hyperbolic Cotangent Function	双曲線余接関数
+	Inverse Cotangent Function	逆余接関数
+	Inverse Hyperbolic Cotangent Function	逆双曲線余接関数
+	Secant Function	正割関数
+	Hyperbolic Secant Function	双曲線正割関数
+	Inverse Secant Function	逆正割関数
+	Inverse Hyperbolic Secant Function	逆双曲線正割関数
+	Sine Function	正弦関数
+	Hyperbolic Sine Function	双曲線正弦関数
+	Inverse Sine Function	逆正弦関数
+	Inverse Hyperbolic Sine Function	逆双曲線正弦関数
+	Tangent Function	正接関数
+	Hyperbolic Tangent Function	双曲線正接関数
+	Inverse Tangent Function	逆正接関数
+	Inverse Hyperbolic Tangent Function	逆双曲線正接関数
+	Integral with Limits	積分 (範囲付き)
+	Integral with Stacked Limits	積分 (上下に範囲)
+	Contour Integral	周回積分
+	Contour Integral with Limits	周回積分 (範囲付き)
+	Contour Integral with Stacked Limits	周回積分 (上下に範囲)
+	Double Integral	二重積分
+	Double Integral with Limits	二重積分 (範囲付き)
+	Double Integral with Stacked Limits	二重積分 (上下に範囲)
+	Triple Integral	三重積分
+	Triple Integral with Limits	三重積分 (範囲付き)
+	Triple Integral with Stacked Limits	三重積分 (上下に範囲)
+	Surface Integral	面積分
+	Surface Integral with Limits	面積分 (範囲付き)
+	Surface Integral with Stacked Limits	面積分 (上下に範囲)
+	Volume Integral	体積分
+	Volume Integral with Limits	体積分 (範囲付き)
+	Volume Integral with Stacked Limits	体積分 (上下に範囲)
+	Coproduct	余積
+	Coproduct with Limits	余積 (範囲付き)
+	Coproduct with Lower Limit	余積 (下の範囲付き)
+	Coproduct with Subscript-Superscript Limits	余積 (下付き・上付きの範囲)
+	Product	積
+	Product with Limits	積 (範囲付き)
+	Product with Lower Limit	積 (下の範囲付き)
+	Product with Subscript-Superscript Limits	積 (下付き・上付きの範囲)
+	Intersection	共通部分
+	Intersection with Limits	共通部分 (範囲付き)
+	Intersection with Lower Limit	共通部分 (下の範囲付き)
+	Intersection with Subscript-Superscript Limits	共通部分 (下付き・上付きの範囲)
+	Union	和集合
+	Union with Limits	和集合 (範囲付き)
+	Union with Lower Limit	和集合 (下の範囲付き)
+	Union with Subscript-Superscript Limits	和集合 (下付き・上付きの範囲)
+	Summation	総和
+	Summation with Limits	総和 (範囲付き)
+	Summation with Lower Limit	総和 (下の範囲付き)
+	Summation with Subscript-Superscript Limits	総和 (下付き・上付きの範囲)
+	Summation with Subscript Limit	総和 (下付きの範囲)
+	Logical AND	論理積
+	Logical AND with Limits	論理積 (範囲付き)
+	Logical OR	論理和
+	Logical OR with Limits	論理和 (範囲付き)
+preview	Title	タイトル
+	Automatically add words to list (First Letter)	リストに単語を自動的に追加 (先頭文字)
+	Automatically add words to list (INitial CAps)	リストに単語を自動的に追加 (先頭の 2 文字が大文字)
+	Bookmarks	ブックマーク
+	Continue without restoring	復元せずに続ける
+	Couldn't save {name}, so it is still open and nothing was lost: {error}	{name} を保存できませんでした。文書は開いたままで、内容は失われていません: {error}
+	Crop on the page works on unturned pictures: set Rotation to 0° first, or use the crop boxes	ページ上でのトリミングは、回転していない図でのみ使えます。先に回転を 0° にするか、トリミングのボックスを使ってください
+	Current Document	現在の文書
+	Discard	破棄
+	Discard the recovery copy of {name}?	{name} の回復コピーを破棄しますか?
+	Discard…	破棄…
+	Enter bookmark name:	ブックマーク名を入力:
+	Find “{text}” in the document	文書内で「{text}」を検索
+	For which item:	対象の項目:
+	Heading	見出し
+	Heading text	見出しの文字列
+	Imported 1 source	1 件の資料文献を取り込みました
+	Imported {n} sources	{n} 件の資料文献を取り込みました
+	Insert reference to:	参照する内容:
+	Large	大
+	Limit and	極限と
+	Local recovery is unavailable or still loading.	ローカルの回復機能は使用できないか、まだ読み込み中です。
+	Log	対数
+	No new sources in that file	そのファイルに新しい資料文献はありません
+	No recovery copies.	回復コピーはありません。
+	Nothing of this type in the document.	この種類の項目は文書にありません。
+	Open a document first	先に文書を開いてください
+	Recovery copy	回復コピー
+	Recovery is disabled while this document has a password.	この文書にパスワードが設定されている間は、回復機能を使用できません。
+	Reference type:	参照の種類:
+	Restore	復元
+	Restore opens an unsaved copy. Your original file stays unchanged.	復元すると、保存されていないコピーが開きます。元のファイルは変更されません。
+	Scale to paper size	用紙サイズに合わせて拡大/縮小
+	Select a place in this document:	この文書内の場所を選択:
+	The number must be a divisor of {max}.	数値は {max} の約数にしてください。
+	The spelling dictionary for {language} couldn't be read, so it isn't checked. File: {file}. Reason: {reason}	{language} のスペルチェック辞書を読み取れないため、チェックは行われません。ファイル: {file}。理由: {reason}
+	This cannot be undone. Your original file stays unchanged.	この操作は元に戻せません。元のファイルは変更されません。
+	This document has no bookmarks.	この文書にはブックマークがありません。
+	Top of the Document	文書の先頭
+	Type a page number, or +2 / -1.	ページ番号、または +2 / -1 を入力してください。
+	Wait for the print job to finish submitting before closing.	印刷ジョブの送信が終わるまで、閉じずにお待ちください。
+	nothing is selected	何も選択されていません
+	select a picture first	先に図を選択してください
+	select a picture or shape first	先に図または図形を選択してください
+	select recipients first	先に宛先を選択してください
+	select two or more pictures or shapes first (Shift+click)	先に図または図形を 2 つ以上選択してください (Shift+クリック)
+	template	テンプレート
+	text boxes can't go inside a text box	テキスト ボックスの中にテキスト ボックスは配置できません
+	the cursor isn't in a table	カーソルが表の中にありません
+	the paragraph is empty	段落が空です
+	the paragraph starts with a space	段落がスペースで始まっています
+	{language} (dictionary unreadable)	{language} (辞書を読み取れません)
+	{language}: {file} (unreadable: {reason})	{language}: {file} (読み取れません: {reason})
+	{name} options	{name} のオプション
+	{paper}   {width} × {height}	{paper}   {width} × {height}
+	{id} could not run: {why}.	{id} を実行できませんでした: {why}。
+	{n} command(s) could not run: {why}.	{n} 件のコマンドを実行できませんでした: {why}。
+	{lost} edit(s) could not be kept while catching up with the server.	サーバーとの再同期中に、{lost} 件の編集を残せませんでした。
+	Simultaneous editing is catching up with the server.	同時編集をサーバーと再同期しています。
+	A change was sent too late and is sent again.	変更の送信が遅れたため、もう一度送信します。
+	Too many commands are waiting for ids from the server.	サーバーからの ID を待っているコマンドが多すぎます。
+	Waiting for the server to give out more ids; the command runs as soon as they arrive.	サーバーが ID を追加で割り当てるのを待っています。届きしだいコマンドを実行します。
+	the document has no more ids to give out	文書にこれ以上割り当てる ID がありません
+	you have used up your share of ids in this document	この文書で使える ID の上限に達しました
+	this page is view-only	このページは閲覧専用です
+	the document's ids are too far ahead for the server to give out more	文書の ID が大きすぎるため、サーバーはこれ以上割り当てられません
+	the server gave ids that the document already uses	サーバーが文書で既に使われている ID を割り当てました
+	Simultaneous editing is connecting; you can edit once it is connected.	同時編集に接続しています。接続されると編集できます。
+	A change was too large to share; it is tried again shortly.	変更が大きすぎて共有できませんでした。しばらくしてからもう一度送信します。
+	A change couldn't be shared; it is tried again shortly.	変更を共有できませんでした。しばらくしてからもう一度送信します。
+	The edit no longer fits the shared document, which is being loaded again.	編集が共有文書と合わなくなったため、文書を読み込み直しています。
+	Waiting for the server to give out more ids.	サーバーが ID を追加で割り当てるのを待っています。
+	The edit could not be shared.	編集を共有できませんでした。
+	Someone else deleted the comment, so the reply you were writing could not be saved.	ほかのユーザーがコメントを削除したため、入力中の返信を保存できませんでした。
+	This isn't available in PPM	PPM では使用できません
+	This document is view-only	この文書は閲覧専用です
+	In PPM, a document can't be saved under another name, format or password	PPM では、文書を別の名前や形式で保存したり、パスワードを付けて保存したりすることはできません

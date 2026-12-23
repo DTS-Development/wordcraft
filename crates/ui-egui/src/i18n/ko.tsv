@@ -2710,3 +2710,6 @@ preview	Title	제목
 	Waiting for the server to give out more ids.	서버가 번호를 더 주기를 기다리는 중입니다.
 	The edit could not be shared.	편집을 공유하지 못했습니다.
 	Someone else deleted the comment, so the reply you were writing could not be saved.	다른 사람이 메모를 지워서 쓰던 답글을 저장하지 못했습니다.
+	This isn't available in PPM	PPM에서는 사용할 수 없습니다
+	This document is view-only	보기 전용 문서입니다
+	In PPM, a document can't be saved under another name, format or password	PPM에서는 문서를 다른 이름, 형식, 암호로 저장할 수 없습니다
