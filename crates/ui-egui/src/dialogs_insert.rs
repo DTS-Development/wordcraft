@@ -572,13 +572,24 @@ pub struct RecentSymbol {
 /// How many recent symbols are kept.
 pub const RECENT_SYMBOLS: usize = 20;
 
-/// Remember an inserted symbol (most recent first).
+/// Remember an inserted symbol (most recent first). An entry kept by an earlier version may name the
+/// same font as its list did then ([`crate::previews::Previews::font_stored`]).
 pub fn remember_symbol(app: &mut WordApp, ch: &str, font: &str) {
     let r = RecentSymbol { ch: ch.to_string(), font: font.to_string() };
     let list = &mut app.ui.recent_symbols;
-    list.retain(|x| *x != r);
+    list.retain(|x| x.ch != r.ch || (x.font != r.font && app.previews.font_stored(&x.font) != r.font));
     list.insert(0, r);
     list.truncate(RECENT_SYMBOLS);
+}
+
+/// Insert `ch` in `font` (empty = the text's own) and remember it. A recent symbol kept by an earlier
+/// version may name the font as its list did then: the document gets the stored name.
+pub fn insert_symbol(app: &mut WordApp, ch: &str, font: &str) {
+    let font = app.previews.font_stored(font);
+    let params = if font.is_empty() { json!({"char": ch}) } else { json!({"char": ch, "font": font}) };
+    if app.run("insert.symbol", params).is_ok() {
+        remember_symbol(app, ch, &font);
+    }
 }
 
 /// Unicode blocks the subset list offers (name, first, last code point). The names are the
@@ -969,12 +980,13 @@ fn symbol_ui(app: &mut WordApp, ui: &mut Ui, f: &mut SymbolForm) -> bool {
     }
     if let Some((params, ch, font)) = insert {
         // Special characters with their own command insert through it (non-breaking hyphen…).
-        let r = match params.get("command").and_then(Value::as_str) {
-            Some(id) => app.run(id, json!({})),
-            None => app.run("insert.symbol", params),
-        };
-        if r.is_ok() {
-            remember_symbol(app, &ch, &font);
+        match params.get("command").and_then(Value::as_str) {
+            Some(id) => {
+                if app.run(id, json!({})).is_ok() {
+                    remember_symbol(app, &ch, &font);
+                }
+            }
+            None => insert_symbol(app, &ch, &font),
         }
     }
     false
@@ -1544,6 +1556,37 @@ mod tests {
         a.run("layout.columns", f.params()).unwrap();
         let counts: Vec<u32> = a.session.doc.sections().iter().map(|(_, x)| x.columns.count).collect();
         assert_eq!(counts, vec![2, 1]);
+    }
+
+    /// A recent symbol an earlier version kept with the font's Korean name goes into the document, and
+    /// back into the list, with the stored name.
+    #[test]
+    fn a_recent_symbol_is_inserted_with_the_stored_font_name() {
+        if !wordcraft_fonts::FontDb::global().is_loaded("NanumGothic") {
+            eprintln!("skipped: built without the PPM font set (CRAFT_FONTS_DIR)");
+            return;
+        }
+        crate::i18n::set_document(crate::i18n::Lang::from_code("ko"));
+        let stored = ["ko", "en", "ja"].map(|code| {
+            crate::i18n::set_current(crate::i18n::Lang::from_code(code).unwrap());
+            let mut a = app();
+            a.ui.recent_symbols = vec![RecentSymbol { ch: "※".into(), font: "나눔고딕".into() }];
+            insert_symbol(&mut a, "※", "나눔고딕");
+            let [r] = a.ui.recent_symbols.as_slice() else { panic!("{code}: {:?}", a.ui.recent_symbols) };
+            assert_eq!(r.font.replace(' ', ""), "NanumGothic", "{code}");
+            let doc = serde_json::to_string(&a.session.doc).unwrap();
+            assert!(doc.contains(&r.font) && !doc.contains("나눔고딕"), "{code}");
+            insert_symbol(&mut a, "→", "");
+            assert_eq!(a.ui.recent_symbols.first().map(|r| (r.ch.as_str(), r.font.as_str())), Some(("→", "")));
+            r_font(&a)
+        });
+        crate::i18n::set_document(None);
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        assert!(stored.iter().all(|s| *s == stored[0]), "{stored:?}");
+    }
+
+    fn r_font(a: &WordApp) -> String {
+        a.ui.recent_symbols.last().map(|r| r.font.clone()).unwrap_or_default()
     }
 
     /// The Symbol dialog inserts in the chosen font and remembers the symbol.
