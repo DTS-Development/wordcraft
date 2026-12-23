@@ -305,6 +305,23 @@ fn undo_takes_back_only_my_own_edits() {
     assert!(a.doc.plain_text(wordcraft_doc::StoryRef::Body).contains("A:"));
 }
 
+/// 스텝을 만든 명령 id는 실행 취소와 다시 실행을 거쳐도 남는다(동시 편집이든 아니든). 입력은 id가 없다.
+#[test]
+fn undo_steps_keep_the_command_that_made_them() {
+    let init = start();
+    for mut s in [Session::new(init.clone()), site(&init, 1)] {
+        s.run("caret.docEnd", &json!({})).unwrap();
+        s.run("text.insert", &json!({"text": "A"})).unwrap();
+        s.run("insert.table", &json!({"rows": 2, "cols": 2})).unwrap();
+        let both = [("insert.table", "Table"), ("", "Typing")];
+        assert_eq!(s.undo_commands(), both);
+        s.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.undo_commands(), both[1..]);
+        s.run("edit.redo", &json!({})).unwrap();
+        assert_eq!(s.undo_commands(), both);
+    }
+}
+
 /// Undo 목록(드롭다운)은 내 스텝만 보이고, 남의 편집이 와도 늘거나 줄지 않는다. 남이 표 구조를 바꾼 뒤에도
 /// 내 앞 스텝은 버려지지 않고 되돌릴 수 있다.
 #[test]

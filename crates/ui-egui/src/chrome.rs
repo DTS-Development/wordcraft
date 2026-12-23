@@ -54,7 +54,7 @@ fn quick_access(ui: &mut Ui, app: &mut WordApp) {
             continue;
         }
         let tip = match id {
-            "edit.undo" => crate::i18n::prefixed("Undo", app.session.undo_label().unwrap_or("")),
+            "edit.undo" => undo_tip(app),
             "edit.redo" => tl!("Redo").to_string(),
             "file.save" => tl!("Save").to_string(),
             _ => app.session.registry.get(id).map(|s| crate::i18n::tc(s.id, s.label).to_string()).unwrap_or_default(),
@@ -86,6 +86,12 @@ fn quick_access(ui: &mut Ui, app: &mut WordApp) {
     });
 }
 
+/// The Undo button's tooltip: `Undo` and the newest step's name.
+fn undo_tip(app: &WordApp) -> String {
+    let (command, label) = app.session.undo_commands().first().copied().unwrap_or_default();
+    crate::i18n::prefixed_in("Undo", command, label)
+}
+
 /// The Undo button's drop-down arrow (#701), which opens [`undo_list`].
 pub(crate) fn undo_list_button_id() -> egui::Id {
     egui::Id::new("qat_undo_list")
@@ -103,7 +109,7 @@ pub(crate) fn undo_list_cancel_id() -> egui::Id {
 
 /// The Undo list's rows, newest first: each step named as the Undo button's tooltip names it.
 pub(crate) fn undo_list_rows(app: &WordApp) -> Vec<String> {
-    app.session.undo_history().into_iter().map(|l| tl!(l).to_string()).collect()
+    app.session.undo_commands().into_iter().map(|(id, l)| crate::i18n::tc(id, l).to_string()).collect()
 }
 
 /// The Undo list's footer: how many steps a click undoes, or Cancel while none is highlighted.
@@ -732,6 +738,31 @@ mod tests {
         let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         frame(ctx, n, vec![egui::Event::PointerMoved(pos), button(true)], a);
         frame(ctx, n, vec![button(false)], a);
+    }
+
+    /// An undo step is named as the button that made it: Update Table of the figures isn't the
+    /// contents' (Japanese), before and after Undo and Redo. The engine's labels stay English.
+    #[test]
+    fn undo_steps_are_worded_for_their_command() {
+        let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_engine::sample::sample_document()), crate::Services::default());
+        for id in ["references.updateToc", "references.updateFigures", "references.updateAuthorities", "design.effects"] {
+            a.run(id, json!({})).unwrap();
+        }
+        let named = |a: &WordApp, code: &str| {
+            crate::i18n::set_current(crate::i18n::Lang::from_code(code).unwrap());
+            let named = (undo_tip(a), undo_list_rows(a));
+            crate::i18n::set_current(crate::i18n::Lang::EN);
+            named
+        };
+        let ja = ["効果", "引用文献一覧の更新", "図表目次の更新", "目次の更新"].map(str::to_string).to_vec();
+        assert_eq!(named(&a, "ja"), ("元に戻す: 効果".to_string(), ja.clone()));
+        assert_eq!(named(&a, "ko").1, ["효과", "표 업데이트", "표 업데이트", "표 업데이트"]);
+        assert_eq!(named(&a, "en"), ("Undo Effects".to_string(), a.session.undo_labels()));
+        assert_eq!(a.session.undo_labels(), ["Effects", "Update Table", "Update Table", "Update Table"]);
+        a.run("edit.undo", json!({})).unwrap();
+        assert_eq!(named(&a, "ja"), ("元に戻す: 引用文献一覧の更新".to_string(), ja[1..].to_vec()));
+        a.run("edit.redo", json!({})).unwrap();
+        assert_eq!(named(&a, "ja").1, ja);
     }
 
     /// #701: the arrow beside Undo lists the session's undo steps, newest first; clicking the third

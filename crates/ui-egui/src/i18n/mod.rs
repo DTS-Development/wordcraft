@@ -462,10 +462,15 @@ pub fn location(loc: &str) -> String {
 /// A label with an action after a fixed English prefix, e.g. `Undo Typing`: both parts translated
 /// where the catalog has them.
 pub fn prefixed(prefix: &str, rest: &str) -> String {
+    prefixed_in(prefix, "", rest)
+}
+
+/// [`prefixed`] with the action worded for `context` ([`tc`]).
+pub fn prefixed_in(prefix: &str, context: &str, rest: &str) -> String {
     if rest.is_empty() {
         return t(prefix).to_string();
     }
-    fmt(t(&format!("{prefix} {{action}}")), &[("action", t(rest))])
+    fmt(t(&format!("{prefix} {{action}}")), &[("action", tc(context, rest))])
 }
 
 /// What the host lock says when it refuses, and the catalog key it is shown by.

@@ -314,6 +314,9 @@ fn sync_error_text(e: &wordcraft_collab::SyncError) -> &'static str {
 #[derive(Clone)]
 struct Undo {
     label: String,
+    /// The command that made the step, for the interface to word its name by; "" when none did
+    /// (typing, automatic changes). In memory only: never saved or sent.
+    command: &'static str,
     doc: Document,
     sel: Selection,
     /// Formatting waiting at the caret (Bold with nothing selected), so Undo takes it back too.
@@ -981,12 +984,16 @@ impl Session {
 
     /// Snapshot for undo before a change.
     pub fn checkpoint(&mut self, label: &str) {
+        self.checkpoint_for("", label);
+    }
+    fn checkpoint_for(&mut self, command: &'static str, label: &str) {
         if label == "Typing" && self.typing_open {
             return;
         }
         self.typing_open = label == "Typing";
         self.history.push(Arc::new(Undo {
             label: label.to_string(),
+            command,
             doc: self.doc.clone(),
             sel: self.sel.clone(),
             pending: self.pending.clone(),
@@ -1003,7 +1010,16 @@ impl Session {
     /// Record `doc`/`sel` as their own undo step after the fact and close the typing group, so
     /// Undo right after an automatic change (AutoFormat, AutoCorrect) reverts only that change.
     pub fn push_undo(&mut self, label: &str, doc: Document, sel: Selection) {
-        self.history.push(Arc::new(Undo { label: label.to_string(), doc, sel, pending: self.pending.clone(), column: None, inv: Vec::new(), marks: None }));
+        self.history.push(Arc::new(Undo {
+            label: label.to_string(),
+            command: "",
+            doc,
+            sel,
+            pending: self.pending.clone(),
+            column: None,
+            inv: Vec::new(),
+            marks: None,
+        }));
         if self.history.len() > MAX_UNDO {
             self.history.remove(0);
             self.undo_evicted += 1;
@@ -1073,6 +1089,10 @@ impl Session {
     pub fn undo_history(&self) -> Vec<&str> {
         self.history.iter().rev().take(UNDO_LIST_MAX).map(|u| u.label.as_str()).collect()
     }
+    /// [`Session::undo_history`] with the id of the command that made each step ("" for none).
+    pub fn undo_commands(&self) -> Vec<(&'static str, &str)> {
+        self.history.iter().rev().take(UNDO_LIST_MAX).map(|u| (u.command, u.label.as_str())).collect()
+    }
     /// Undo the newest `count` steps in one go, as picking an entry in the Undo list does (#701).
     /// More than the undo depth undoes everything; a step that would take the document's
     /// protection away stops it (only Stop Protection lifts it). Returns the steps undone.
@@ -1097,6 +1117,7 @@ impl Session {
         }
         let cur = Undo {
             label: u.label.clone(),
+            command: u.command,
             doc: std::mem::replace(&mut self.doc, u.doc),
             sel: std::mem::replace(&mut self.sel, u.sel),
             pending: std::mem::replace(&mut self.pending, u.pending),
@@ -1121,6 +1142,7 @@ impl Session {
         }
         let cur = Undo {
             label: u.label.clone(),
+            command: u.command,
             doc: std::mem::replace(&mut self.doc, u.doc),
             sel: std::mem::replace(&mut self.sel, u.sel),
             pending: std::mem::replace(&mut self.pending, u.pending),
@@ -1150,6 +1172,7 @@ impl Session {
                 }
                 let cur = Undo {
                     label: u.label,
+                    command: u.command,
                     doc: doc_before,
                     sel,
                     pending: std::mem::replace(&mut self.pending, u.pending),
@@ -1654,9 +1677,9 @@ impl Session {
             self.typing_open = false;
         }
         if spec.mutates {
-            let label = if typing { "Typing" } else { spec.label };
+            let (command, label) = if typing { ("", "Typing") } else { (spec.id, spec.label) };
             if !join || self.history.is_empty() {
-                self.checkpoint(label);
+                self.checkpoint_for(command, label);
             }
         } else if !spec.id.starts_with("caret.") && !spec.id.starts_with("view.") {
             // Non-mutating commands other than caret movement keep the typing group.
