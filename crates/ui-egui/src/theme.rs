@@ -487,7 +487,9 @@ pub fn add_fallback_faces(fonts: &mut FontDefinitions, faces: &[Arc<wordcraft_fo
         let mut data = FontData::from_owned(f.data().to_vec());
         data.index = f.index();
         fonts.font_data.insert(name.clone(), Arc::new(data));
-        for fam in [FontFamily::Proportional, FontFamily::Name("medium".into()), FontFamily::Name("semibold".into())] {
+        for fam in
+            [FontFamily::Proportional, FontFamily::Name("medium".into()), FontFamily::Name("semibold".into()), FontFamily::Name("document".into())]
+        {
             if let Some(v) = fonts.families.get_mut(&fam) {
                 v.push(name.clone());
             }
@@ -573,6 +575,18 @@ pub fn font_definitions_language(prefer_hans: bool, prefer_korean: bool, system_
     }
     #[cfg(target_arch = "wasm32")]
     let _ = system_cjk;
+    // Text that is in the document (`document`): the same faces, but a host's pages keep the Korean
+    // face first whatever language their interface is in.
+    let mut stack = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    if !prefer_korean && crate::i18n::document().prefers_korean() {
+        let name = |f: &&wordcraft_fonts::CraftFont| format!("{} {}", f.family, f.style);
+        let ordered: Vec<String> = wordcraft_fonts::ui_cjk_fonts_for(false, true).iter().map(name).filter(|n| stack.contains(n)).collect();
+        if let Some(at) = stack.iter().position(|n| ordered.contains(n)) {
+            stack.retain(|n| !ordered.contains(n));
+            stack.splice(at..at, ordered);
+        }
+    }
+    fonts.families.insert(FontFamily::Name("document".into()), stack);
     // Symbols and emoji fall back to egui's defaults (kept in the families).
     fonts
 }
@@ -617,6 +631,10 @@ pub fn semibold(size: f32) -> FontId {
 }
 pub fn regular(size: f32) -> FontId {
     FontId::proportional(size)
+}
+/// [`regular`] for text that is in the document: a comment beside the page, a composition in the text.
+pub fn document(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("document".into()))
 }
 
 /// A UI type rung: size, weight pairing, and size-specific letter-spacing (large text is

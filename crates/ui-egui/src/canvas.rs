@@ -1554,7 +1554,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
                     ui.ctx().request_repaint();
                 }
                 // Only the width is wanted here; the colour is worked out below.
-                painter.layout_no_wrap(app.canvas.ime_preedit.clone(), regular(c.height * scale * 0.8), Color32::PLACEHOLDER).size().x
+                painter.layout_no_wrap(app.canvas.ime_preedit.clone(), crate::theme::document(c.height * scale * 0.8), Color32::PLACEHOLDER).size().x
             };
             // The caret contrasts with what lies under it, like Word's inverted caret (#299), worked out
             // once for the bar and the composition, at the caret's drawn place (past the composition),
@@ -1594,7 +1594,8 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
             }
             if !app.canvas.ime_preedit.is_empty() {
                 let caret_color = caret_color.unwrap_or(Color32::BLACK);
-                let g = painter.text(pos2(x, y1), egui::Align2::LEFT_BOTTOM, &app.canvas.ime_preedit, regular(c.height * scale * 0.8), caret_color);
+                let font = crate::theme::document(c.height * scale * 0.8);
+                let g = painter.text(pos2(x, y1), egui::Align2::LEFT_BOTTOM, &app.canvas.ime_preedit, font, caret_color);
                 painter.line_segment([pos2(g.min.x, g.max.y), pos2(g.max.x, g.max.y)], Stroke::new(1.0, caret_color));
             }
         }
@@ -1949,12 +1950,12 @@ fn balloons(app: &mut WordApp, ui: &mut Ui, painter: &egui::Painter, rects: &[Re
                 let dim = |r: bool| if r { t.text_dim } else { t.text };
                 lines.push((balloon_text(painter, author, semibold(fs), t.text, w - 16.0), 0.0));
                 let body = app.session.doc.plain_text(StoryRef::Part(c.part));
-                lines.push((balloon_text(painter, body.trim().to_string(), regular(fs), dim(resolved), w - 16.0), 4.0));
+                lines.push((balloon_text(painter, body.trim().to_string(), crate::theme::document(fs), dim(resolved), w - 16.0), 4.0));
                 for rid in &thread {
                     let Some(r) = app.session.doc.comments.get(rid) else { continue };
                     lines.push((balloon_text(painter, author_name(&r.author), semibold(fs), t.text, w - 16.0), 9.0));
                     let text = app.session.doc.plain_text(StoryRef::Part(r.part));
-                    lines.push((balloon_text(painter, text.trim().to_string(), regular(fs), dim(resolved), w - 16.0), 4.0));
+                    lines.push((balloon_text(painter, text.trim().to_string(), crate::theme::document(fs), dim(resolved), w - 16.0), 4.0));
                 }
                 let h = lines.iter().map(|(g, gap)| g.size().y + gap).sum::<f32>() + 12.0;
                 Rect::from_min_size(pos2(x0, top), vec2(w, h))
@@ -2151,7 +2152,7 @@ fn active_balloon(app: &mut WordApp, ui: &mut Ui, painter: &egui::Painter, id: u
     let inner = Rect::from_min_max(pos2(card.min.x + 10.0, card.min.y + 6.0), pos2(card.max.x - 6.0, card.min.y + 20_000.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
     child.spacing_mut().item_spacing.y = 3.0;
-    let (font, bold, small) = (regular(fs), semibold(fs), regular((fs * 0.9).max(8.0)));
+    let (font, bold, small) = (crate::theme::document(fs), semibold(fs), regular((fs * 0.9).max(8.0)));
     let focus = std::mem::take(&mut app.canvas.balloon_focus);
     let name = |app: &WordApp, cid: u32| app.session.doc.comments.get(&cid).map(|c| author_name(&c.author)).unwrap_or_default();
     let resolved = app.session.doc.comments.get(&id).is_some_and(|c| c.resolved);

@@ -4,7 +4,7 @@
 //! (wasm32) builds embed only the UI face, BIZ UDPGothic Regular, any `Kore` face and the
 //! Office-compatible Latin set (`OFFICE_FAMILIES`), to stay within the web size budget. With `CRAFT_FONTS_REQUIRED` (releases), a native build also fails when the checkout
 //! has no font for a CJK interface language (Japanese, Simplified Chinese), as an outdated pin
-//! once did (#241); a web build fails without the Japanese one. It only reads the local checkout: no network.
+//! once did (#241); a web build fails without a Korean or the Japanese one. It only reads the local checkout: no network.
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -19,8 +19,8 @@ fn main() {
                 // Each CJK interface language needs its own face: without the Chinese one, Chinese
                 // menus fall back to the Japanese face and show boxes for simplified hanzi (#241).
                 let wasm = std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|a| a == "wasm32");
-                // The web build embeds one Japanese face and leaves the Chinese ones out.
-                let scripts = if wasm { &["Jpan"][..] } else { REQUIRED_SCRIPTS };
+                // The web build embeds the Korean faces and one Japanese face, and leaves the Chinese ones out.
+                let scripts = if wasm { &["Kore", "Jpan"][..] } else { REQUIRED_SCRIPTS };
                 if std::env::var_os("CRAFT_FONTS_REQUIRED").is_some() {
                     for s in scripts.iter().filter(|s| !covered.iter().any(|c| c == *s)) {
                         println!("cargo::error=CRAFT_FONTS_DIR={}: no {s} font in fonts/manifest.txt (craft-fonts too old?)", dir.display());

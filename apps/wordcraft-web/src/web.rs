@@ -100,6 +100,13 @@ pub fn start() {
                     // Preferences from an earlier visit (#2132), as the desktop app reads `ui.json`.
                     let stored = stored_prefs();
                     crate::prefs::restore(&mut app, stored.as_deref(), host, query_param("lang").as_deref());
+                    // Screen readers and the browser's translation read the page's language from here.
+                    if host
+                        && let Some(root) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element())
+                        && let Err(e) = root.set_attribute("lang", &app.ui.language)
+                    {
+                        log::warn!("page language: {e:?}");
+                    }
                     // A region chosen in File › Options replaces the browser's for the first blank
                     // document too (#838).
                     if !sample && app.session.prefs.region.is_some() {

@@ -616,6 +616,30 @@ fn host_catalogs_are_drawn_by_the_embedded_faces() {
     }
 }
 
+/// Text in the document takes the Korean face first in every language of a host, and follows the
+/// interface elsewhere.
+#[test]
+fn document_text_keeps_its_face_in_a_japanese_host() {
+    if wordcraft_fonts::ui_cjk_fonts(false).is_empty() {
+        eprintln!("skipped: built without fonts (CRAFT_FONTS_DIR)");
+        return;
+    }
+    let stack =
+        |korean_first: bool, family: egui::FontFamily| crate::theme::font_definitions_language(false, korean_first, false).families[&family].clone();
+    let document = crate::theme::document(14.0).family;
+    let korean = stack(true, egui::FontFamily::Proportional);
+    let japanese = stack(false, egui::FontFamily::Proportional);
+    assert_ne!(korean, japanese);
+    set_current(lang("ja"));
+    set_document(None);
+    assert_eq!(stack(false, document.clone()), japanese);
+    set_document(Lang::from_code(HOST_DOCUMENT));
+    assert_eq!(stack(false, document.clone()), korean);
+    assert_eq!(stack(true, document), korean);
+    set_document(None);
+    set_current(Lang::EN);
+}
+
 #[test]
 fn only_cjk_languages_ask_for_an_installed_cjk_font() {
     // #241 follow-up: an English interface must not read a large system CJK font on startup.
