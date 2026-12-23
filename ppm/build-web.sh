@@ -50,6 +50,7 @@ done
 cd "$root"
 tmp_cmds="$(mktemp)"
 trap 'rm -f "$stamp" "$tmp_cmds"' EXIT
-cargo run -q --locked -p wordcraft-ui-egui --example commands_json > "$tmp_cmds"
+# 데스크톱용으로 도는 예제라 CRAFT_FONTS_REQUIRED가 켜져 있으면 웹에 넣지 않는 중국어 글꼴까지 요구해 멈춘다. 명령 목록에는 글꼴이 필요 없다.
+env -u CRAFT_FONTS_REQUIRED cargo run -q --locked -p wordcraft-ui-egui --example commands_json > "$tmp_cmds"
 chmod 644 "$tmp_cmds"
 mv "$tmp_cmds" "$root/dist/web/commands.json"
