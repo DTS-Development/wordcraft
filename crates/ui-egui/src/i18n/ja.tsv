@@ -2303,22 +2303,22 @@
 	Book Title	書名
 	Category	分類
 	Contributors	貢献者
-	Emphasis	強調
+	Emphasis	強調斜体
 	Endnote Reference	文末脚注参照
 	Endnote Text	文末脚注文字列
 	Footnote Reference	脚注参照
 	Footnote Text	脚注文字列
 	Hyperlink	ハイパーリンク
-	Intense Emphasis	強い強調
-	Intense Quote	強い引用
+	Intense Emphasis	強調斜体 2
+	Intense Quote	引用文 2
 	Intense Reference	強い参照
 	Keywords	キーワード
-	No Spacing	間隔なし
-	Quote	引用
-	Strong	太字強調
+	No Spacing	行間詰め
+	Quote	引用文
+	Strong	強調太字
 	Subject	件名
 	Subtitle	副題
-	Subtle Emphasis	控えめな強調
+	Subtle Emphasis	斜体
 	Subtle Reference	控えめな参照
 	TOC Heading	目次の見出し
 	TOC {n}	目次 {n}
@@ -2437,7 +2437,7 @@
 	Dot	ドット
 	Double Dot	二重ドット
 	Triple Dot	三重ドット
-	Double Bar	二重線
+	Double Bar	二重上線
 	Overbar	上線
 	Underbar	下線
 	Overbrace	上波かっこ
@@ -2504,7 +2504,7 @@
 	Rightwards Harpoon Above	上の右向き片矢印
 	Limit	極限
 	Limit Example	極限の例
-	Linear Fraction	横書きの分数
+	Linear Fraction	分数 (横)
 	Logarithm	対数
 	Logarithm with Base	底のある対数
 	Natural Logarithm	自然対数
@@ -2540,7 +2540,7 @@
 	Square Union	角型の和集合
 	Stack Object	積み重ね
 	Stack Object (Three)	積み重ね (3 つ)
-	Stacked Fraction	縦書きの分数
+	Stacked Fraction	分数 (縦)
 	Stacked, no bar	積み重ね (横線なし)
 	Subscript-Superscript	下付き・上付き文字
 	Summation from 0 to n	0 から n までの総和
@@ -2741,3 +2741,48 @@ preview	Title	タイトル
 	This isn't available in PPM	PPM では使用できません
 	This document is view-only	この文書は閲覧専用です
 	In PPM, a document can't be saved under another name, format or password	PPM では、文書を別の名前や形式で保存したり、パスワードを付けて保存したりすることはできません
+	All done. We made {count} replacements.	完了しました。{count} 個の項目を置換しました。
+	Match {n} of {count}	{count} 件中 {n} 件目
+	{count} results	{count} 件の結果
+	{name} — set your name in File › Options	{name} — [ファイル] › [オプション] で名前を設定してください
+	Style set: {name}	スタイル セット: {name}
+	default	既定
+	basic	基本
+	lines	線
+	shaded	網かけ
+	casual	カジュアル
+	centered	中央揃え
+	minimalist	ミニマル
+	Recover documents	文書の回復
+	A print job is already being submitted.	印刷ジョブを送信中です。
+	Auto orientation	向きを自動で選択
+	No Scaling	拡大縮小なし
+	Page number	ページ番号
+	Above/below	上/下
+	Bookmark text	ブックマークの文字列
+	Entire caption	図表番号全体
+	Only label and number	番号とラベルのみ
+	Journal article	学術雑誌の論文
+	Brightness, contrast and sharpness	明るさ、コントラスト、鮮明度
+	Brighter +20%	明るく +20%
+	Darker −20%	暗く −20%
+	More Contrast +20%	コントラストを強く +20%
+	Less Contrast −20%	コントラストを弱く −20%
+	Sharpen	シャープ
+	Soften	ソフト
+	Saturation and recolor	彩度と色の変更
+	Full Saturation 100%	元の彩度 100%
+	Muted 50%	低い彩度 50%
+	Gray 0%	グレー 0%
+	Vivid 200%	鮮やか 200%
+	Sepia	セピア
+	Washout	ウォッシュアウト
+	Picture transparency	図の透明度
+	Frames and effects	枠と効果
+	Simple Frame	シンプルな枠
+	Thick Frame	太い枠
+	Rounded	角丸
+	Soft Edge	ぼかし
+	Border	枠線
+	Picture border	図の枠線
+	Thin	細線

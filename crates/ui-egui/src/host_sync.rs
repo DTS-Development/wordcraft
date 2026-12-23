@@ -610,26 +610,48 @@ mod tests {
             data.add_row();
             data.add_series();
             a.run("chart.editData", data.params().unwrap()).unwrap();
+            // A symbol in a font picked from the list by the name shown there.
+            let shown = a.previews.font_shown("NanumGothic");
+            assert!(a.previews.families().contains(&shown), "{shown}");
+            let font = a.previews.font_stored(&shown);
+            assert_eq!(a.previews.font_shown(&font), shown, "the list shows the stored font");
+            a.run("insert.symbol", json!({"char": "※", "font": font})).unwrap();
+            a.run("references.caption", json!({"label": "Table", "text": "漢字 25℃ ※"})).unwrap();
+            // Where everything lands on the pages, hanja and symbols included.
+            let layout = format!("{:?}", a.session.layout().pages);
             let Some(crate::dialogs::Dialog::Font { asian, .. }) = crate::dialogs::Dialog::open("font", &mut a) else { panic!("no Font dialog") };
             frame(&mut a);
             let sent = changed(&mut a);
             let fonts_korean = a.fonts_korean;
             crate::i18n::set_current(crate::i18n::Lang::EN);
             crate::i18n::set_document(None);
-            (fonts_korean, name, asian, sent, a.snapshot_bytes().unwrap().1)
+            (fonts_korean, name, asian, sent, a.snapshot_bytes().unwrap().1, layout)
         };
-        let ko = made("ko");
+        // The tests alongside share the font database: once one of them adds a font or loads an
+        // installed one, fallbacks change for everyone, so all three languages are made again.
+        let db = wordcraft_fonts::FontDb::global();
+        let fonts = || (db.generation(), db.loaded_font_bytes());
+        let mut all = None;
+        for _ in 0..50 {
+            let before = fonts();
+            let these = ["ko", "en", "ja"].map(made);
+            if fonts() == before {
+                all = Some(these);
+                break;
+            }
+        }
+        let [ko, en, ja] = all.expect("the fonts settle");
         assert_eq!((ko.0, ko.1.as_str(), ko.2), (true, "문서1.docx", true));
         let sent = serde_json::to_string(&ko.3).unwrap();
         for word in ["차트 제목", "범주 ", "계열 ", "참조 x"] {
             assert!(sent.contains(word), "{word}: {sent}");
         }
-        for code in ["en", "ja"] {
-            let other = made(code);
+        for (code, other) in [("en", en), ("ja", ja)] {
             assert_eq!(other.0, code == "en", "only Japanese puts the Japanese face first");
             assert_eq!((&other.1, other.2), (&ko.1, ko.2), "{code}");
             assert_eq!(other.3, ko.3, "{code}: the changes differ");
             assert!(other.4 == ko.4, "{code}: the saved file differs");
+            assert!(other.5 == ko.5, "{code}: the layout differs");
         }
     }
 

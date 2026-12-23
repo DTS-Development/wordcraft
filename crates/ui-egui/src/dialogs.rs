@@ -2118,8 +2118,10 @@ fn body(app: &mut WordApp, ui: &mut Ui, d: &mut Dialog) -> bool {
                 if replace_mode {
                     if ui.button(tl!("Replace All")).clicked() {
                         match app.run("edit.replaceAll", opts.clone()) {
-                            Ok(r) => *message = format!("All done. We made {} replacements.", r["replaced"]),
-                            Err(e) => *message = e,
+                            Ok(r) => {
+                                *message = crate::i18n::fmt(tl!("All done. We made {count} replacements."), &[("count", &r["replaced"].to_string())]);
+                            }
+                            Err(e) => *message = crate::i18n::engine_error(&e),
                         }
                     }
                     if ui.button(tl!("Replace")).clicked() {
@@ -2129,8 +2131,11 @@ fn body(app: &mut WordApp, ui: &mut Ui, d: &mut Dialog) -> bool {
                 if ui.button(tl!("Find Next")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     // One step per click: `edit.find` would select a match itself, and the step after it skip one.
                     match app.run("edit.findNext", opts.clone()) {
-                        Ok(r) => *message = format!("Match {} of {}", r["index"].as_u64().unwrap_or(0) + 1, r["count"]),
-                        Err(e) => *message = e,
+                        Ok(r) => {
+                            let n = (r["index"].as_u64().unwrap_or(0) + 1).to_string();
+                            *message = crate::i18n::fmt(tl!("Match {n} of {count}"), &[("n", &n), ("count", &r["count"].to_string())]);
+                        }
+                        Err(e) => *message = crate::i18n::engine_error(&e),
                     }
                 }
                 if ui.button(tl!("Close")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {

@@ -1847,21 +1847,21 @@ fn balloons(app: &mut WordApp, ui: &mut Ui, painter: &egui::Painter, rects: &[Re
         let Some(c) = layout.caret_on(&pos, app.session.page_hint) else { continue };
         let what = crate::panes::describe_props(&props).join(", ");
         let text = if what.is_empty() { tl!("Formatted").to_string() } else { format!("{}: {what}", tl!("Formatted")) };
-        by_page.entry(c.page).or_default().push((c.x, c.top + c.height, Balloon::Format(author, text), pos));
+        by_page.entry(c.page).or_default().push((c.x, c.top + c.height, Balloon::Format(author, text, String::new()), pos));
     }
     // Each end of a tracked move.
     let moves = if m.insertions_deletions { wordcraft_engine::cmd::review::move_changes(&app.session) } else { Vec::new() };
     for (pos, author, from) in moves.into_iter().take(500) {
         let Some(c) = layout.caret_on(&pos, app.session.page_hint) else { continue };
         let text = if from { tl!("Moved from") } else { tl!("Moved to") }.to_string();
-        by_page.entry(c.page).or_default().push((c.x, c.top + c.height, Balloon::Format(author, text), pos));
+        by_page.entry(c.page).or_default().push((c.x, c.top + c.height, Balloon::Format(author, text, String::new()), pos));
     }
     // Show revisions in balloons: each tracked deletion, taken out of the text, at its place.
     let deletions = if app.session.revisions_in_balloons() { wordcraft_engine::cmd::review::deletion_balloons(&app.session) } else { Vec::new() };
     for d in deletions {
         let Some(c) = layout.caret_on(&d.at, app.session.page_hint) else { continue };
-        let text = format!("{}: {}", tl!("Deleted"), d.text);
-        by_page.entry(c.page).or_default().push((c.x, c.top + c.height, Balloon::Format(d.author, text), d.at));
+        let label = format!("{}: ", tl!("Deleted"));
+        by_page.entry(c.page).or_default().push((c.x, c.top + c.height, Balloon::Format(d.author, label, d.text), d.at));
     }
     let palette = t.author_colors;
     let leaders = t.leader_colors;
@@ -1898,7 +1898,7 @@ fn balloons(app: &mut WordApp, ui: &mut Ui, painter: &egui::Painter, rects: &[Re
         for (ax, ay, item, pos) in list.iter() {
             let id = match item {
                 Balloon::Comment(id) => id,
-                Balloon::Format(author, text) => {
+                Balloon::Format(author, text, quoted) => {
                     // A read-only card: who formatted, and how.
                     let author = author_name(author);
                     let ai = authors.iter().position(|a| *a == author).unwrap_or_else(|| {
@@ -1910,7 +1910,11 @@ fn balloons(app: &mut WordApp, ui: &mut Ui, painter: &egui::Painter, rects: &[Re
                     let anchor = pos2(pr.min.x + ax * page_scale, pr.min.y + ay * page_scale);
                     let top = (anchor.y - 12.0).max(next_y);
                     let head = painter.layout(author, semibold(fs), t.text, w - 16.0);
-                    let body = painter.layout(text.clone(), regular(fs), t.text_dim, w - 16.0);
+                    let mut job = egui::text::LayoutJob::simple(text.clone(), regular(fs), t.text_dim, w - 16.0);
+                    if !quoted.is_empty() {
+                        job.append(quoted, 0.0, egui::TextFormat::simple(crate::theme::document(fs), t.text_dim));
+                    }
+                    let body = painter.layout_job(job);
                     let card = Rect::from_min_size(pos2(x0, top), vec2(w, head.size().y + body.size().y + 16.0));
                     next_y = card.max.y + 6.0;
                     if !card.intersects(clip) {
@@ -2013,8 +2017,8 @@ fn balloons(app: &mut WordApp, ui: &mut Ui, painter: &egui::Painter, rects: &[Re
 enum Balloon {
     Comment(u32),
     /// A tracked formatting change, move or deletion: its author and "Formatted: …" /
-    /// "Moved from" / "Deleted: …".
-    Format(String, String),
+    /// "Moved from" / "Deleted: ", then the document's text it shows (a deletion's).
+    Format(String, String, String),
 }
 
 fn author_name(a: &str) -> String {

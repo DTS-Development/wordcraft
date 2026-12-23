@@ -846,7 +846,7 @@ fn symbol_ui(app: &mut WordApp, ui: &mut Ui, f: &mut SymbolForm) -> bool {
             let fams = app.previews.families();
             let shown_font = app.previews.font_shown(&f.font);
             items.extend(crate::previews::Previews::with_current(fams, &shown_font));
-            let shown = if f.font.is_empty() { normal.clone() } else { f.font.clone() };
+            let shown = if f.font.is_empty() { normal.clone() } else { shown_font };
             let pf = app.previews.font_preview_fn();
             let normal_row = normal.clone();
             let preview = move |ui: &mut Ui, name: &str| -> egui::Response {
@@ -863,7 +863,7 @@ fn symbol_ui(app: &mut WordApp, ui: &mut Ui, f: &mut SymbolForm) -> bool {
                 }
             };
             if let Some(v) = crate::widgets::combo(ui, "symbol_font", 190.0, &shown, &items, Some(&preview)) {
-                f.font = if v == normal || v.trim().is_empty() { String::new() } else { v.trim().to_string() };
+                f.font = if v == normal || v.trim().is_empty() { String::new() } else { app.previews.font_stored(v.trim()) };
                 f.load();
             }
             ui.add_space(8.0);

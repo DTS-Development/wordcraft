@@ -596,6 +596,8 @@ const RUN_FALLBACK_CACHE_CHARS: usize = 1 << 20;
 /// complex-script character `complex` (Thai, Myanmar…) faces with OpenType layout tables, the
 /// script's own families first, as the per-character fallback ranks them; then the fallback
 /// family, upright, nearest to regular weight.
+///
+/// The PPM build's Japanese face comes after every other one ([`last_resort`]).
 fn fallback_order(faces: &[Arc<FontFace>], exclude: u32, rtl: bool, complex: Option<char>) -> Vec<&Arc<FontFace>> {
     let mut order: Vec<&Arc<FontFace>> = faces.iter().filter(|f| f.id != exclude).collect();
     let rank =
@@ -604,8 +606,16 @@ fn fallback_order(faces: &[Arc<FontFace>], exclude: u32, rtl: bool, complex: Opt
         Some(c) => (!f.has_layout_tables(), crate::fallback_rank(c, &f.family)),
         None => (false, 0),
     };
-    order.sort_by_key(|f| (rank(f), shaping(f), !f.family.eq_ignore_ascii_case(FALLBACK_FAMILY), f.italic, (f.weight - 400.0).abs() as i32));
+    order.sort_by_key(|f| {
+        (last_resort(f), rank(f), shaping(f), !f.family.eq_ignore_ascii_case(FALLBACK_FAMILY), f.italic, (f.weight - 400.0).abs() as i32)
+    });
     order
+}
+
+/// The PPM build's Japanese face: it draws only what no other face has, those added while the app
+/// runs (an administrator's, a document's own) included, whatever their weight or slant.
+fn last_resort(f: &FontFace) -> bool {
+    cfg!(feature = "ppm-host") && f.family.eq_ignore_ascii_case("BIZ UDPGothic")
 }
 
 const FALLBACK_CACHE_MAX: usize = 20_000;
@@ -1651,7 +1661,9 @@ impl FontDb {
         // the script's own families, so syllables reorder and stack (#604).
         let complex = crate::needs_layout_tables(c);
         let shaping = |f: &FontFace| if complex { (!f.has_layout_tables(), crate::fallback_rank(c, &f.family)) } else { (false, 0) };
-        order.sort_by_key(|f| (rank(f), shaping(f), !f.family.eq_ignore_ascii_case(FALLBACK_FAMILY), f.italic, (f.weight - 400.0).abs() as i32));
+        order.sort_by_key(|f| {
+            (last_resort(f), rank(f), shaping(f), !f.family.eq_ignore_ascii_case(FALLBACK_FAMILY), f.italic, (f.weight - 400.0).abs() as i32)
+        });
         (order.into_iter().find(|f| f.covers(c)).cloned(), faces.len())
     }
 
@@ -2022,6 +2034,34 @@ mod tests {
         let b = db.face("Inter Medium", "Medium {wght:520}");
         assert_eq!(a.id(), b.id());
         assert_eq!(a.legacy_family, "Inter Medium");
+    }
+
+    /// A font added while the app runs draws the hanja it has, not the PPM build's Japanese face, at
+    /// any weight.
+    #[cfg(feature = "ppm-host")]
+    #[test]
+    fn added_fonts_come_before_the_japanese_face() {
+        let Some(biz) = crate::CRAFT_FONTS.iter().find(|f| f.family == "BIZ UDPGothic") else { return };
+        // The same glyphs under another name, at the weight given.
+        let named = |name: &str, weight: u16| {
+            let mut b = biz.bytes.to_vec();
+            let os2 = (12..).step_by(16).find(|at| &b[*at..at + 4] == b"OS/2").unwrap();
+            let at = u32::from_be_bytes(b[os2 + 8..os2 + 12].try_into().unwrap()) as usize + 4;
+            b[at..at + 2].copy_from_slice(&weight.to_be_bytes());
+            (b, Some(name.to_string()))
+        };
+        for weight in [400, 700] {
+            let db = FontDb::with_font_dirs(vec![]);
+            db.set_system_fallback(false);
+            let main = db.face("Carlito", "Regular").id();
+            let pick = || {
+                (db.fallback_for('漢', main).unwrap().family.clone(), db.fallback_for_run(&['漢', '字'], main, false, false).unwrap().family.clone())
+            };
+            assert_eq!(pick(), ("BIZ UDPGothic".to_string(), "BIZ UDPGothic".to_string()));
+            assert_eq!(db.add_fonts(vec![named("Added", weight)]), 1);
+            assert_eq!(db.face("Added", "Regular").weight, f32::from(weight));
+            assert_eq!(pick(), ("Added".to_string(), "Added".to_string()), "{weight}");
+        }
     }
 
     #[test]

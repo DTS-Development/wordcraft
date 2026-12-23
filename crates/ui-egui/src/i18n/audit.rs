@@ -378,11 +378,29 @@ fn complete_catalogs_have_every_string_the_interface_looked_up(mut keys: std::co
     // A pattern of placeholders and figures only (`{paper}   {width} × {height}`) has nothing to
     // translate: its placeholder names aren't words the interface shows.
     let words = |s: &str| english_words(&s.split('{').map(|p| p.split_once('}').map_or(p, |(_, rest)| rest)).collect::<String>());
+    // Said in English until the host builds were translated: only their languages have these.
+    let host_only = |s: &str| {
+        matches!(
+            s,
+            "Style set: {name}"
+                | "default"
+                | "basic"
+                | "lines"
+                | "shaded"
+                | "casual"
+                | "centered"
+                | "minimalist"
+                | "{name} — set your name in File › Options"
+        )
+    };
     let mut report = String::new();
-    for code in ["ru", "hu", "tr", "bg", "it", "sv", "hr", "pl"] {
+    for code in ["ru", "hu", "tr", "bg", "it", "sv", "hr", "pl", "ko", "ja"] {
         let lang = super::Lang::from_code(code).unwrap_or(super::Lang::EN);
-        let missing: Vec<&String> =
-            keys.iter().filter(|s| words(s) && !super::has(lang, s) && !numbered(s) && !same(s) && !script_error(s)).collect();
+        let missing: Vec<&String> = keys
+            .iter()
+            .filter(|s| words(s) && !super::has(lang, s) && !numbered(s) && !same(s) && !script_error(s))
+            .filter(|s| matches!(code, "ko" | "ja") || !host_only(s))
+            .collect();
         if !missing.is_empty() {
             report.push_str(&format!("{} strings have no {code} entry:\n{missing:#?}\n", missing.len()));
         }

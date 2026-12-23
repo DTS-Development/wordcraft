@@ -21,6 +21,8 @@ pub struct Previews {
     /// Lowercase English family → its name in that language (simsun → 宋体), and back.
     local_names: HashMap<String, String>,
     english_names: HashMap<String, String>,
+    /// `local_names` and `english_names` of the language of documents, when a host shows another.
+    document_names: Option<(HashMap<String, String>, HashMap<String, String>)>,
     /// The Chinese, Japanese and Korean fonts of the font list (the Asian text font box).
     east_asian: Option<Vec<String>>,
     styles_hash: (u64, u64),
@@ -185,6 +187,11 @@ impl Previews {
                 let english = |shown: &str| names.iter().find(|(_, l)| l == shown).map_or_else(|| shown.to_lowercase(), |(e, _)| e.to_lowercase());
                 f.sort_by_key(|x| runtime.contains(&english(x)));
             }
+            let document = crate::i18n::document().code();
+            self.document_names = (document != lang).then(|| {
+                let names = db.localized_names(document);
+                (names.iter().map(|(e, l)| (e.to_lowercase(), l.clone())).collect(), names.into_iter().map(|(e, l)| (l, e)).collect())
+            });
             self.local_names = names.iter().map(|(e, l)| (e.to_lowercase(), l.clone())).collect();
             self.english_names = names.into_iter().map(|(e, l)| (l, e)).collect();
             self.families = Some((lang, f));
@@ -211,10 +218,16 @@ impl Previews {
     pub fn east_asian_families(&mut self) -> Vec<String> {
         self.families();
         if self.east_asian.is_none() {
+            // The PPM build hides here what it hides in the font list: its Japanese face, which only
+            // fills in for the others.
+            #[cfg(feature = "ppm-host")]
+            let hidden = wordcraft_fonts::FontDb::global().bundled_without_hangul();
+            #[cfg(not(feature = "ppm-host"))]
+            let hidden = std::collections::HashSet::<String>::new();
             let mut f: Vec<String> = wordcraft_fonts::FontDb::global()
                 .east_asian_families()
                 .into_iter()
-                .filter(|f| !f.starts_with('.'))
+                .filter(|f| !f.starts_with('.') && !hidden.contains(&f.to_lowercase()))
                 .map(|f| self.local_names.get(&f.to_lowercase()).cloned().unwrap_or(f))
                 .collect();
             f.sort_by_key(|a| a.to_lowercase());
@@ -228,14 +241,28 @@ impl Previews {
     /// language when the font has one.
     pub fn font_shown(&mut self, family: &str) -> String {
         self.families();
-        self.local_names.get(&family.to_lowercase()).cloned().unwrap_or_else(|| family.to_string())
+        if let Some(n) = self.local_names.get(&family.to_lowercase()) {
+            return n.clone();
+        }
+        // Stored by the name `font_stored` gives it: the list's name for the same font.
+        if let Some((local, _)) = &self.document_names
+            && let Some(n) = local.get(&family.to_lowercase())
+            && let Some((_, listed)) = &self.families
+            && let Some(f) = listed.iter().find(|f| local.get(&f.to_lowercase()) == Some(n))
+        {
+            return f.clone();
+        }
+        family.to_string()
     }
 
     /// The family name a font chosen in the font box is stored as: the English name for a font
-    /// listed by its localized name (宋体 → SimSun), so the document reads the same anywhere.
+    /// listed by its localized name (宋体 → SimSun), so the document reads the same anywhere. Under a
+    /// host it is the name the language of documents gives, whatever language shows the list.
     pub fn font_stored(&mut self, shown: &str) -> String {
         self.families();
-        self.english_names.get(shown).cloned().unwrap_or_else(|| shown.to_string())
+        let stored = self.english_names.get(shown).cloned().unwrap_or_else(|| shown.to_string());
+        let same = self.document_names.as_ref().and_then(|(local, english)| english.get(local.get(&stored.to_lowercase())?));
+        same.cloned().unwrap_or(stored)
     }
 
     /// Fonts were added or removed: list the families again and redraw the entries of
@@ -658,7 +685,7 @@ pub fn style_set_gallery(app: &mut WordApp, ui: &mut Ui) {
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2((ir.width() / sz.x).min(1.0), (ir.height() / sz.y).min(1.0)));
             ui.painter().image(h.id(), ir, uv, preview_tint(&t, false));
         }
-        if resp.on_hover_text(format!("Style set: {name}")).clicked() {
+        if resp.on_hover_text(crate::i18n::fmt(tl!("Style set: {name}"), &[("name", tl!(name))])).clicked() {
             let _ = app.run("design.styleSet", json!({"name": name}));
         }
     }

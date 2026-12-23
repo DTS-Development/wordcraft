@@ -2713,3 +2713,50 @@ preview	Title	제목
 	This isn't available in PPM	PPM에서는 사용할 수 없습니다
 	This document is view-only	보기 전용 문서입니다
 	In PPM, a document can't be saved under another name, format or password	PPM에서는 문서를 다른 이름, 형식, 암호로 저장할 수 없습니다
+	All done. We made {count} replacements.	모두 완료했습니다. {count}개 항목을 바꿨습니다.
+	Match {n} of {count}	{count}개 중 {n}번째 일치 항목
+	{count} results	결과 {count}개
+	{name} — set your name in File › Options	{name} — 파일 › 옵션에서 이름을 설정하세요
+	Style set: {name}	스타일 모음: {name}
+	default	기본값
+	basic	기본형
+	lines	선
+	shaded	음영
+	casual	캐주얼
+	centered	가운데 맞춤
+	minimalist	미니멀
+	Recover documents	문서 복구
+	A print job is already being submitted.	이미 인쇄 작업을 보내는 중입니다.
+	Auto orientation	자동 방향
+	No Scaling	크기 조정 안 함
+	Page number	페이지 번호
+	Above/below	위/아래
+	Bookmark text	책갈피 텍스트
+	Entire caption	전체 캡션
+	Only label and number	레이블과 번호만
+	Journal article	학술지 논문
+	Brightness, contrast and sharpness	밝기, 대비 및 선명도
+	Brighter +20%	밝게 +20%
+	Darker −20%	어둡게 −20%
+	More Contrast +20%	대비 높게 +20%
+	Less Contrast −20%	대비 낮게 −20%
+	Sharpen	선명하게
+	Soften	부드럽게
+	Saturation and recolor	채도 및 다시 칠하기
+	Full Saturation 100%	원래 채도 100%
+	Muted 50%	낮은 채도 50%
+	Gray 0%	회색 0%
+	Vivid 200%	선명한 색 200%
+	Sepia	세피아
+	Washout	희미하게
+	Picture transparency	그림 투명도
+	Frames and effects	테두리 및 효과
+	Simple Frame	단순 테두리
+	Thick Frame	두꺼운 테두리
+	Rounded	둥근 모서리
+	Soft Edge	부드러운 가장자리
+	Border	테두리
+	Picture border	그림 테두리
+	Thin	가늘게
+	Envelope DL	봉투 DL
+	Envelope #10	봉투 #10
