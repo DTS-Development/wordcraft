@@ -248,7 +248,7 @@ impl Previews {
         if let Some((local, _)) = &self.document_names
             && let Some(n) = local.get(&family.to_lowercase())
             && let Some((_, listed)) = &self.families
-            && let Some(f) = listed.iter().find(|f| local.get(&f.to_lowercase()) == Some(n))
+            && let Some(f) = listed.iter().find(|f| *f == n || local.get(&f.to_lowercase()) == Some(n))
         {
             return f.clone();
         }
@@ -261,7 +261,9 @@ impl Previews {
     pub fn font_stored(&mut self, shown: &str) -> String {
         self.families();
         let stored = self.english_names.get(shown).cloned().unwrap_or_else(|| shown.to_string());
-        let same = self.document_names.as_ref().and_then(|(local, english)| english.get(local.get(&stored.to_lowercase())?));
+        // Listed by its name in that language when the font was added under it.
+        let same =
+            self.document_names.as_ref().and_then(|(local, english)| english.get(shown).or_else(|| english.get(local.get(&stored.to_lowercase())?)));
         same.cloned().unwrap_or(stored)
     }
 
@@ -750,6 +752,38 @@ mod tests {
         }
         assert!(fams.iter().any(|f| f == "Pretendard"));
         assert_eq!((p.font_shown("Pretendard"), p.font_stored("Pretendard")), ("Pretendard".to_string(), "Pretendard".to_string()));
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+    }
+
+    /// A font added under its Korean name is stored by one name, whatever language lists it.
+    #[test]
+    fn a_font_added_by_its_korean_name_is_stored_alike_in_every_language() {
+        // NanumGothic under names no other test uses, of the same lengths.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ppm/fonts-ko/fonts/nanum-gothic/NanumGothic-Regular.ttf");
+        let mut bytes = std::fs::read(path).unwrap();
+        let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>();
+        for (from, to) in
+            [(utf16("NanumGothic"), utf16("ShiheGothic")), (utf16("나눔고딕"), utf16("시험고딕")), (b"NanumGothic".to_vec(), b"ShiheGothic".to_vec())]
+        {
+            let at: Vec<usize> = bytes.windows(from.len()).enumerate().filter(|(_, w)| *w == from).map(|(i, _)| i).collect();
+            assert!(!at.is_empty());
+            for i in at {
+                bytes[i..i + to.len()].copy_from_slice(&to);
+            }
+        }
+        wordcraft_fonts::FontDb::global().install_uploaded_font("시험고딕", &bytes).unwrap();
+        crate::i18n::set_document(crate::i18n::Lang::from_code("ko"));
+        for code in ["ko", "en", "ja"] {
+            crate::i18n::set_current(crate::i18n::Lang::from_code(code).unwrap());
+            let mut p = Previews::default();
+            let listed = p.families();
+            assert!(listed.iter().any(|f| f == "시험고딕"), "{code}");
+            assert_eq!(p.font_stored("시험고딕"), "ShiheGothic", "{code}");
+            assert_eq!(p.font_stored("ShiheGothic"), "ShiheGothic", "{code}");
+            let shown = p.font_shown("ShiheGothic");
+            assert!(listed.contains(&shown), "{code}: {shown}");
+        }
+        crate::i18n::set_document(None);
         crate::i18n::set_current(crate::i18n::Lang::EN);
     }
 
