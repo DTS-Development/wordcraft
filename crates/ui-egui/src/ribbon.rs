@@ -3198,8 +3198,8 @@ mod tests {
     }
 
     /// One English label, several meanings: Japanese words each command's own (Update Table is for
-    /// the contents, the figures and the authorities; Effects is also a Font dialog heading). Korean
-    /// and English read as before.
+    /// the contents, the figures and the authorities; Effects is also a Font dialog heading), and
+    /// Korean the paragraph spacings. English reads as before.
     #[test]
     fn shared_labels_are_worded_for_their_command() {
         use egui_kittest::kittest::Queryable;
@@ -3223,7 +3223,7 @@ mod tests {
             ("ko", "Design", "", &[("효과", 1)]),
             ("en", "Design", "", &[("Effects", 1)]),
             ("ja", "Design", "Paragraph Spacing", &[("広め", 1), ("2 行", 1), ("開く", 0), ("二重線", 0)]),
-            ("ko", "Design", "Paragraph Spacing", &[("열기", 1), ("이중선", 1)]),
+            ("ko", "Design", "Paragraph Spacing", &[("넓게", 1), ("두 줄 간격", 1), ("열기", 0), ("이중선", 0)]),
             ("ja", "Layout", "Breaks", &[("段", 1), ("次のページから開始", 1), ("現在の位置から開始", 1)]),
             ("ja", "Layout", "Line Numbers", &[("連続番号", 1), ("現在の位置から開始", 0)]),
             ("ko", "Layout", "Line Numbers", &[("연속", 1)]),

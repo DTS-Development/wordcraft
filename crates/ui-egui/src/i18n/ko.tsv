@@ -353,6 +353,7 @@
 	Dot-dash	일점쇄선
 	Dotted	점선
 	Double	이중선
+design.paragraphSpacing	Double	두 줄 간격
 	Double Spacing	두 줄 간격
 	Double Strikethrough	이중 취소선
 	Double Underline	이중 밑줄
@@ -612,6 +613,7 @@
 	One	하나
 	One Page	한 페이지
 	Open	열기
+design.paragraphSpacing	Open	넓게
 	OpenDocument Text (*.odt)	OpenDocument Text (*.odt)
 	Optional Hyphen	임의 하이픈
 	Copyright Sign	저작권 기호
