@@ -2680,6 +2680,11 @@ preview	Title	제목
 	the paragraph starts with a space	단락이 공백으로 시작합니다
 	there is no ink to replay	다시 재생할 잉크가 없습니다
 	there's no citation after the caret	커서 뒤에 인용이 없습니다
+	Read Aloud isn't available in the browser	브라우저에서는 소리 내어 읽기를 사용할 수 없습니다
+	Read Aloud couldn't start the speech program: {error}	소리 내어 읽기의 음성 프로그램을 시작하지 못했습니다: {error}
+	couldn't start Read Aloud: {error}	소리 내어 읽기를 시작하지 못했습니다: {error}
+	no speech program on this system	이 시스템에 음성 프로그램이 없습니다
+	there's nothing to read	읽을 내용이 없습니다
 	this item is already at the top level	이 항목은 이미 최상위 수준입니다
 	{count} of {total} recipients will be merged.	받는 사람 {total}명 중 {count}명이 병합됩니다.
 	{kind}, {columns} × {rows}, {size} ({paper})	{kind}, {columns} × {rows}, {size} ({paper})

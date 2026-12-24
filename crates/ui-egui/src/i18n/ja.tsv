@@ -2200,6 +2200,11 @@ outline.expand	Expand	展開
 	select two or more cells to merge	結合するセルを 2 つ以上選択してください
 	there is no ink to replay	再生するインクがありません
 	there's no citation after the caret	カーソルの後に引用文献がありません
+	Read Aloud isn't available in the browser	ブラウザーでは音声読み上げを使えません
+	Read Aloud couldn't start the speech program: {error}	音声読み上げの音声プログラムを開始できませんでした: {error}
+	couldn't start Read Aloud: {error}	音声読み上げを開始できませんでした: {error}
+	no speech program on this system	このシステムには音声プログラムがありません
+	there's nothing to read	読み上げる内容がありません
 	this item is already at the top level	この項目は既に最上位レベルです
 	Envelope #10	封筒 #10
 	Envelope DL	封筒 DL

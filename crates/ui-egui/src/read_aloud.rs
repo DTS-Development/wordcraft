@@ -26,8 +26,8 @@ pub fn poll(app: &mut WordApp, ctx: &egui::Context) {
     if let Some(e) = app.session.read_aloud.error()
         && app.read_aloud_error.as_deref() != Some(e.as_str())
     {
-        app.read_aloud_error = Some(e.clone());
-        app.status(e);
+        app.status(error_text(&e));
+        app.read_aloud_error = Some(e);
     }
     let current = app.session.read_aloud.current().map(|u| u.start);
     if current != app.read_aloud_at {
@@ -129,7 +129,7 @@ pub fn show(app: &mut WordApp, ctx: &egui::Context) {
         // The error `poll` saw this frame, not the worker's latest: the player thread can set
         // one between the two, and the window would show a message the status bar hasn't.
         if let Some(e) = app.read_aloud_error.as_ref().filter(|e| app.session.read_aloud.error().as_ref() == Some(*e)) {
-            ui.label(egui::RichText::new(e.as_str()).color(t.red).small());
+            ui.label(egui::RichText::new(error_text(e)).color(t.red).small());
         }
     });
     if shown.is_some_and(|s| crate::window_close::show(ctx, &s.response, &t)) {
@@ -154,4 +154,95 @@ fn button(ui: &mut Ui, t: &Tokens, icon: &str, tip: &str, enabled: bool) -> bool
     let r = Rect::from_center_size(rect.center(), vec2(20.0, 20.0));
     crate::icons::paint(ui.painter(), r, icon, c, if enabled { t.accent } else { Color32::TRANSPARENT });
     enabled && resp.clicked()
+}
+
+/// A speech error of the engine's as the interface shows it: translated around what the system
+/// said, which stays as it is. The engine's value stays English (scripts and the host read it).
+fn error_text(e: &str) -> String {
+    let wrapped = [
+        ("couldn't start Read Aloud: ", tl!("couldn't start Read Aloud: {error}")),
+        ("Read Aloud couldn't start the speech program: ", tl!("Read Aloud couldn't start the speech program: {error}")),
+    ];
+    for (said, shown) in wrapped {
+        if let Some(why) = e.strip_prefix(said) {
+            return crate::i18n::fmt(shown, &[("error", crate::i18n::t(why))]);
+        }
+    }
+    crate::i18n::engine_error(e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{Lang, set_current};
+    use egui_kittest::kittest::Queryable;
+    use wordcraft_engine::speech::{Backend, NOT_IN_BROWSER};
+
+    /// The player and the status bar say why nothing is read in the interface's language, also
+    /// after it changes; the engine's error stays as it is.
+    #[test]
+    fn a_speech_error_is_shown_translated() {
+        let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_engine::sample::sample_document()), crate::Services::default());
+        a.session.read_aloud.backend = Backend::Missing;
+        a.run("review.readAloud", json!({})).unwrap();
+        while a.session.read_aloud.error().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+            |ui, app: &mut WordApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            a,
+        );
+        let said = [
+            ("ko", "브라우저에서는 소리 내어 읽기를 사용할 수 없습니다"),
+            ("ja", "ブラウザーでは音声読み上げを使えません"),
+            ("en", "Read Aloud isn't available in the browser"),
+        ];
+        for (code, text) in said {
+            h.state_mut().ui.language = code.into();
+            // The status bar says it once, as the error arrives.
+            h.state_mut().read_aloud_error = None;
+            h.run_steps(4);
+            assert_eq!(h.state().status_msg.as_ref().map(|(m, _)| m.as_str()), Some(text), "{code}");
+            assert!(h.query_by_label(text).is_some(), "{code}: the player");
+            assert_eq!(h.state().session.read_aloud.error().as_deref(), Some(NOT_IN_BROWSER));
+            assert_eq!(h.state().session.read_aloud.status()["error"], NOT_IN_BROWSER);
+        }
+        set_current(Lang::EN);
+    }
+
+    #[test]
+    fn what_the_system_said_stays_in_a_speech_error() {
+        let shown = |code: &str, e: &str| {
+            set_current(Lang::from_code(code).unwrap());
+            let s = error_text(e);
+            set_current(Lang::EN);
+            s
+        };
+        let start = "couldn't start Read Aloud: Resource busy (os error 35)";
+        let none = "Read Aloud couldn't start the speech program: no speech program on this system";
+        let missing = "Read Aloud couldn't start the speech program: No such file or directory (os error 2)";
+        assert_eq!(shown("ko", start), "소리 내어 읽기를 시작하지 못했습니다: Resource busy (os error 35)");
+        assert_eq!(shown("ja", start), "音声読み上げを開始できませんでした: Resource busy (os error 35)");
+        assert_eq!(shown("ko", none), "소리 내어 읽기의 음성 프로그램을 시작하지 못했습니다: 이 시스템에 음성 프로그램이 없습니다");
+        assert_eq!(shown("ja", none), "音声読み上げの音声プログラムを開始できませんでした: このシステムには音声プログラムがありません");
+        assert_eq!(shown("ko", missing), "소리 내어 읽기의 음성 프로그램을 시작하지 못했습니다: No such file or directory (os error 2)");
+        for e in [start, none, missing, "Broken pipe (os error 32)"] {
+            assert_eq!(shown("en", e), e);
+        }
+        assert_eq!(shown("ko", "Broken pipe (os error 32)"), "Broken pipe (os error 32)");
+        // What `review.readAloud` answers in an empty document goes to the status bar the same way.
+        for (code, text) in [("ko", "읽을 내용이 없습니다"), ("ja", "読み上げる内容がありません"), ("en", "there's nothing to read")] {
+            set_current(Lang::from_code(code).unwrap());
+            let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), crate::Services::default());
+            a.session.read_aloud.backend = Backend::Hold;
+            let answer = a.run("review.readAloud", json!({})).unwrap_err();
+            let said = a.status_msg.as_ref().map(|(m, _)| m.clone());
+            set_current(Lang::EN);
+            assert_eq!((answer.as_str(), said.as_deref()), ("there's nothing to read", Some(text)), "{code}");
+        }
+    }
 }

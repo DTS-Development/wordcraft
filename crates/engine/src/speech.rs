@@ -491,7 +491,12 @@ pub enum Backend {
     Hold,
     /// Silent; every sentence finishes at once (tests).
     Instant,
+    /// Fails with [`NOT_IN_BROWSER`], as [`Backend::System`] does on the web (tests).
+    Missing,
 }
+
+/// The error where there is no speech to start: the web app. Shown translated; its value stays.
+pub const NOT_IN_BROWSER: &str = "Read Aloud isn't available in the browser";
 
 struct Shared {
     queue: Vec<Utterance>,
@@ -646,7 +651,7 @@ impl ReadAloud {
         let mut s = lock(m);
         if s.state == State::Playing && self.backend == Backend::System {
             s.state = State::Stopped;
-            s.error = Some("Read Aloud isn't available in the browser".into());
+            s.error = Some(NOT_IN_BROWSER.into());
         }
     }
 
@@ -711,6 +716,7 @@ fn worker(shared: &(Mutex<Shared>, Condvar), backend: Backend) {
         let outcome = match backend {
             Backend::System => speak(&text, lang.as_deref(), rate, &changed),
             Backend::Instant => Spoken::Done,
+            Backend::Missing => Spoken::Failed(NOT_IN_BROWSER.into()),
             Backend::Hold => {
                 let mut s = lock(m);
                 while s.generation == generation {
