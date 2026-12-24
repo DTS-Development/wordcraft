@@ -289,9 +289,22 @@ impl FontDb {
         let count = new.len();
         {
             let mut faces = self.faces.write().unwrap_or_else(|e| e.into_inner());
-            let (gone, kept): (Vec<_>, Vec<_>) =
-                faces.drain(..).partition(|g| new.iter().any(|f| g.family.eq_ignore_ascii_case(&f.family) && g.style.eq_ignore_ascii_case(&f.style)));
-            *faces = kept;
+            // An upload takes the place of the face it replaces: load order decides between the
+            // fallback faces, so at the end another Korean font would draw what this one drew.
+            let mut gone = Vec::new();
+            let uploads = new.clone();
+            for g in std::mem::take(&mut *faces) {
+                if !uploads.iter().any(|f| f.same_name(&g)) {
+                    faces.push(g);
+                    continue;
+                }
+                faces.extend(new.extract_if(.., |f| f.same_name(&g)));
+                gone.push(g);
+            }
+            // A bundled one still draws the characters the upload lacks. An earlier upload doesn't.
+            let mut replaced = self.replaced.write().unwrap_or_else(|e| e.into_inner());
+            replaced.extend(gone.iter().filter(|g| matches!(g.bytes, FontBytes::Static(_))).cloned());
+            drop(replaced);
             // A replaced bundled fallback face stays the last resort of `face()`: only text that
             // names the upload gets it, as with a `FontFace` in a browser. A second upload keeps
             // the first one's record (the bundled face, not the earlier upload).
@@ -386,6 +399,8 @@ impl FontDb {
     /// Forget cached fallback choices and tell watchers ([`FontDb::generation`]).
     fn fonts_changed(&self) {
         self.fallbacks.write().unwrap_or_else(|e| e.into_inner()).map.clear();
+        // By face count alone, a face that took another's place would go unnoticed.
+        *self.run_fallbacks.write().unwrap_or_else(|e| e.into_inner()) = super::RunFallbackCache::default();
         self.generation.fetch_add(1, Ordering::AcqRel);
     }
 
@@ -732,6 +747,129 @@ pub(crate) mod tests {
         let ko = db.families_in("ko");
         let at = ko.iter().position(|f| f == "나눔고딕").unwrap_or_else(|| panic!("{ko:?}"));
         assert!(ko[at..].iter().all(|f| !f.is_ascii()), "{ko:?}");
+    }
+
+    /// The PPM font set's file for `family`'s `style` ("Regular", "Bold").
+    #[cfg(feature = "ppm-host")]
+    fn ppm_font(family: &str, style: &str) -> &'static [u8] {
+        let named = |f: &&crate::CraftFont| f.family == family && enumerate_faces(f.bytes).iter().any(|x| x.style == style);
+        crate::CRAFT_FONTS.iter().find(named).unwrap_or_else(|| panic!("the font set has no {family} {style}")).bytes
+    }
+
+    /// `font` mapping only the characters `keep`: a file that lacks the rest.
+    #[cfg(feature = "ppm-host")]
+    fn only(font: &[u8], keep: &str) -> Vec<u8> {
+        let face = make_face(FontBytes::Owned(Arc::new(font.to_vec())), 0, "x".into(), "Regular".into(), "x".into(), vec![]).unwrap();
+        let mut chars: Vec<char> = keep.chars().collect();
+        chars.sort_unstable();
+        // cmap: one Windows full-Unicode subtable, format 12, one group a character.
+        let mut cmap: Vec<u8> = [0u16, 1, 3, 10, 0, 12, 12, 0].iter().flat_map(|v| v.to_be_bytes()).collect();
+        for v in [16 + 12 * chars.len() as u32, 0, chars.len() as u32] {
+            cmap.extend_from_slice(&v.to_be_bytes());
+        }
+        for c in chars {
+            let gid = face.glyph_for(c);
+            assert_ne!(gid, 0, "{c}");
+            for v in [c as u32, c as u32, gid] {
+                cmap.extend_from_slice(&v.to_be_bytes());
+            }
+        }
+        let t: Vec<_> = tables(font).into_iter().map(|(tag, data)| if &tag == b"cmap" { (tag, cmap.clone()) } else { (tag, data) }).collect();
+        super::super::mini_font(&t)
+    }
+
+    /// Which face draws each of `text`'s characters in `family`, as the layout picks them: the
+    /// family's own face, then one face for all it lacks, then a face for each.
+    #[cfg(feature = "ppm-host")]
+    fn drawn(db: &FontDb, family: &str, bold: bool, text: &str) -> Vec<String> {
+        let label = |f: &crate::FontFace| {
+            let from = if matches!(f.bytes, FontBytes::Static(_)) { "" } else { "upload " };
+            format!("{from}{} {}", f.family, f.style)
+        };
+        let main = db.face(family, if bold { "Bold" } else { "Regular" });
+        let lacks: Vec<char> = text.chars().filter(|c| !main.covers(*c)).collect();
+        let run = db.fallback_for_run(&lacks, main.id(), bold, false);
+        text.chars()
+            .map(|c| {
+                if main.covers(c) {
+                    return label(&main);
+                }
+                run.clone().or_else(|| db.fallback_styled(c, main.id(), bold, false)).map_or("none".into(), |f| label(&f))
+            })
+            .collect()
+    }
+
+    /// An upload in a bundled Korean font's name takes that font's place: it draws the Korean of
+    /// text whose own font has none, as the bundled one did, and what it lacks is drawn by the
+    /// bundled one, not by the next Korean font (a serif). Looking before the upload changes nothing.
+    #[cfg(feature = "ppm-host")]
+    #[test]
+    fn an_uploaded_korean_font_takes_the_bundled_ones_place() {
+        if crate::CRAFT_FONTS.is_empty() {
+            eprintln!("skipped: CRAFT_FONTS_DIR was not set at build time");
+            return;
+        }
+        // Another design than NanumGothic, so a mix-up can't pass.
+        let (full, coding) = (ppm_font("Black Han Sans", "Regular"), ppm_font("NanumGothicCoding", "Bold"));
+        let part = only(full, "가A");
+        let part_bold = only(coding, "가A");
+        let g = "NanumGothic";
+        let cases: Vec<(&str, Vec<(&str, &[u8])>)> = vec![
+            ("none", vec![]),
+            ("other name", vec![("Admin Font", full)]),
+            ("Regular", vec![(g, full)]),
+            ("Regular+Bold", vec![(g, full), (g, coding)]),
+            ("the same file", vec![(g, ppm_font(g, "Regular"))]),
+            ("Korean name", vec![("나눔고딕", ppm_font(g, "Regular"))]),
+            ("part, Regular", vec![(g, &part)]),
+            ("part, Regular+Bold", vec![(g, &part), (g, &part_bold)]),
+            ("part, then Regular", vec![(g, &part), (g, full)]),
+            ("Regular, then part", vec![(g, full), (g, &part)]),
+        ];
+        let mut table = Vec::new();
+        for (case, uploads) in &cases {
+            for asked_before in [false, true] {
+                for family in [g, "Carlito"] {
+                    for bold in [false, true] {
+                        let db = db();
+                        db.set_system_fallback(false);
+                        if asked_before {
+                            drawn(&db, family, bold, "가");
+                            drawn(&db, family, bold, "가나");
+                        }
+                        for (name, bytes) in uploads {
+                            assert_eq!(db.install_uploaded_font(name, bytes).unwrap(), 1);
+                        }
+                        let one = drawn(&db, family, bold, "가").join("");
+                        let two = drawn(&db, family, bold, "가나").join(" / ");
+                        eprintln!("| {case} | {asked_before} | {family} | {bold} | {one} | {two} |");
+                        table.push(((*case, asked_before, family, bold), one, two));
+                    }
+                }
+            }
+        }
+        let (r, b, ur, ub) = ("NanumGothic Regular", "NanumGothic Bold", "upload NanumGothic Regular", "upload NanumGothic Bold");
+        let mut wrong = Vec::new();
+        for ((case, before, family, bold), one, two) in table {
+            let own = family == g;
+            // (the face of 가, of 나 beside it)
+            let (first, second) = match (case, bold) {
+                ("none" | "other name" | "Korean name", false) => (r, r),
+                ("none" | "other name" | "Korean name", true) => (b, b),
+                // The bundled Bold stays: only Regular was uploaded.
+                (_, true) if !case.contains("Bold") => (b, b),
+                ("part, Regular" | "Regular, then part", false) | ("part, Regular+Bold", false) => (ur, r),
+                ("part, Regular+Bold", true) => (ub, b),
+                (_, false) => (ur, ur),
+                (_, true) => (ub, ub),
+            };
+            // A font without Korean borrows one face for the whole run, so the one that has it all.
+            let pair = if own { format!("{first} / {second}") } else { format!("{second} / {second}") };
+            if one != first || two != pair {
+                wrong.push(format!("{case}, asked before: {before}, {family}, bold: {bold}: {one}; {two} (want {first}; {pair})"));
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
     }
 
     #[test]
