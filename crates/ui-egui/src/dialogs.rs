@@ -3914,6 +3914,17 @@ fn goto_page(text: &str) -> Option<Value> {
     t.parse::<u64>().ok().filter(|n| *n >= 1).map(|n| json!({"page": n}))
 }
 
+/// An icon's name in the interface's language. The inserted picture's alt text keeps the English one.
+fn icon_name(icon: &wordcraft_render::icon_lib::Icon) -> &'static str {
+    crate::i18n::tc("icon", icon.name)
+}
+
+/// The icons `query` finds, by their English names and by the names and categories shown.
+fn icon_hits(query: &str, category: &str) -> Vec<&'static wordcraft_render::icon_lib::Icon> {
+    use wordcraft_render::icon_lib::{Category, search_named};
+    search_named(query, Category::parse(category), |i| format!("{} {}", icon_name(i), tl!(i.category.name())))
+}
+
 /// path data; Insert (or a double click) runs `insert.icon`. Returns true to close.
 fn icons_body(app: &mut WordApp, ui: &mut Ui, query: &mut String, category: &mut String, selected: &mut String) -> bool {
     use wordcraft_render::icon_lib::{self, Category};
@@ -3934,7 +3945,7 @@ fn icons_body(app: &mut WordApp, ui: &mut Ui, query: &mut String, category: &mut
         }
     });
     ui.add_space(4.0);
-    let hits = icon_lib::search(query, Category::parse(category));
+    let hits = icon_hits(query, category);
     let mut insert = false;
     egui::ScrollArea::vertical().max_height(300.0).min_scrolled_height(300.0).auto_shrink([true, false]).show(ui, |ui| {
         if hits.is_empty() {
@@ -3955,7 +3966,7 @@ fn icons_body(app: &mut WordApp, ui: &mut Ui, query: &mut String, category: &mut
                 let edge = if on { egui::Stroke::new(1.5, t.accent) } else { egui::Stroke::new(1.0, t.border) };
                 ui.painter().rect(rect, 4.0, fill, edge, egui::StrokeKind::Inside);
                 crate::icons::library(ui.painter(), rect.shrink(12.0), icon, t.text);
-                let resp = resp.on_hover_text(icon.name);
+                let resp = resp.on_hover_text(icon_name(icon));
                 if resp.clicked() {
                     *selected = icon.id.to_string();
                 }
@@ -3966,7 +3977,7 @@ fn icons_body(app: &mut WordApp, ui: &mut Ui, query: &mut String, category: &mut
             }
         });
     });
-    let name = icon_lib::find(selected).map(|i| i.name).unwrap_or("");
+    let name = icon_lib::find(selected).map(icon_name).unwrap_or("");
     ui.add_space(4.0);
     ui.label(egui::RichText::new(name).color(t.text_dim));
     let (ok, cancel) = buttons(ui, tl!("Insert"));

@@ -393,6 +393,10 @@ fn complete_catalogs_have_every_string_the_interface_looked_up(mut keys: std::co
                 | "{name} — set your name in File › Options"
         )
     };
+    // Icon names said only in the `icon` context, in Korean and Japanese: `tests_icon_names` checks
+    // that none is missing there; the other languages show them in English.
+    let korean = super::Lang::from_code("ko").unwrap_or(super::Lang::EN);
+    let icon_only = |s: &str| wordcraft_render::icon_lib::ICONS.iter().any(|i| i.name == s) && !super::has(korean, s);
     let mut report = String::new();
     for code in ["ru", "hu", "tr", "bg", "it", "sv", "hr", "pl", "ko", "ja"] {
         let lang = super::Lang::from_code(code).unwrap_or(super::Lang::EN);
@@ -400,6 +404,7 @@ fn complete_catalogs_have_every_string_the_interface_looked_up(mut keys: std::co
             .iter()
             .filter(|s| words(s) && !super::has(lang, s) && !numbered(s) && !same(s) && !script_error(s))
             .filter(|s| matches!(code, "ko" | "ja") || !host_only(s))
+            .filter(|s| !icon_only(s))
             .collect();
         if !missing.is_empty() {
             report.push_str(&format!("{} strings have no {code} entry:\n{missing:#?}\n", missing.len()));

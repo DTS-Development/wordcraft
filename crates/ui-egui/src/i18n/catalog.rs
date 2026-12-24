@@ -23,12 +23,15 @@ pub struct Entry {
 /// - `template`: the name of a built-in document template (Home and New), which may need other
 ///   wording than the same English word elsewhere (the "Letter" template and the "Letter" paper
 ///   size); it falls back to the plain entry.
+/// - `icon`: the name of an Insert › Icons icon that means something else elsewhere (the "Group" of
+///   people and the Group command); it falls back to the plain entry.
 /// - a command id: a ribbon button, menu item or command name whose English label means something
 ///   else elsewhere ("Update Table" of figures, a page-break "Continuous" and a line-number one);
 ///   it falls back to the plain entry.
 pub const CONTEXTS: &[&str] = &[
     "preview",
     "template",
+    "icon",
     "arrange.wrap",
     "design.effects",
     "design.paragraphSpacing",

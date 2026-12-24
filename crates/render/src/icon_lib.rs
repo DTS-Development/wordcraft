@@ -429,16 +429,23 @@ pub fn find(id: &str) -> Option<&'static Icon> {
 /// Icons matching every word of `query` (in the id, name, keywords or category; case-insensitive)
 /// and, when given, in `category`. An empty query matches everything.
 pub fn search(query: &str, category: Option<Category>) -> Vec<&'static Icon> {
+    search_named(query, category, |_| String::new())
+}
+
+/// [`search`] that also looks in `shown`: the names an icon goes by in the interface's language.
+pub fn search_named(query: &str, category: Option<Category>, shown: impl Fn(&Icon) -> String) -> Vec<&'static Icon> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     ICONS
         .iter()
         .filter(|i| category.is_none_or(|c| i.category == c))
         .filter(|i| {
+            let shown = if words.is_empty() { String::new() } else { shown(i).to_lowercase() };
             words.iter().all(|w| {
                 i.id.contains(w.as_str())
                     || i.name.to_lowercase().contains(w.as_str())
                     || i.category.name().to_lowercase().contains(w.as_str())
                     || i.keywords.iter().any(|k| k.contains(w.as_str()))
+                    || shown.contains(w.as_str())
             })
         })
         .collect()

@@ -2771,3 +2771,55 @@ preview	Title	제목
 	WordCraft failed to start: {error}	WordCraft를 시작하지 못했습니다: {error}
 	A browser with WebGPU or WebGL2 is required.	WebGPU 또는 WebGL2를 지원하는 브라우저가 필요합니다.
 	Open this from PPM	PPM에서 열어 주세요
+# The icons of Insert › Icons.
+icon	Arrow Right	오른쪽 화살표
+icon	Arrow Left	왼쪽 화살표
+icon	Arrow Up	위쪽 화살표
+icon	Arrow Down	아래쪽 화살표
+icon	Swap	바꾸기
+icon	Mail	메일
+icon	Chat	채팅
+icon	Megaphone	확성기
+icon	Bell	종
+icon	Inbox	받은 편지함
+icon	Folder	폴더
+icon	Briefcase	서류 가방
+icon	Bar Chart	막대형 차트
+icon	Person	사람
+icon	Smiley	웃는 얼굴
+icon	Add Person	사람 추가
+icon	Name Badge	이름표
+icon	Leaf	나뭇잎
+icon	Pine Tree	소나무
+icon	Tulip	튤립
+icon	Mountain	산
+icon	Paw Print	발자국
+icon	Sun	해
+icon	Cloud	구름
+icon	Rain	비
+icon	Lightning	번개
+icon	Moon	달
+icon	Snowflake	눈송이
+icon	Droplet	물방울
+icon	Hexagon	육각형
+icon	Check Mark	확인 표시
+icon	Plus	더하기
+icon	Information	정보
+icon	Warning	경고
+icon	Question	물음표
+icon	Flag	깃발
+icon	Light Bulb	전구
+icon	Laptop	노트북
+icon	Mobile Phone	휴대폰
+icon	Wireless	무선
+icon	Monitor	모니터
+icon	Battery	배터리
+icon	Code	코드
+icon	Power	전원
+icon	Car	자동차
+icon	Bicycle	자전거
+icon	Airplane	비행기
+icon	Bus	버스
+icon	Sailboat	돛단배
+icon	Map Pin	지도 핀
+icon	Group	그룹

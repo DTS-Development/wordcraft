@@ -3056,6 +3056,8 @@ mod test_alone;
 mod tests_perf;
 #[cfg(test)]
 mod tests_popup_scroll;
+#[cfg(test)]
+mod tests_icon_names;
 
 #[cfg(test)]
 mod tests {

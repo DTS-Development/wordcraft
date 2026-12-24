@@ -2806,3 +2806,55 @@ preview	Title	タイトル
 	WordCraft failed to start: {error}	WordCraft を起動できませんでした: {error}
 	A browser with WebGPU or WebGL2 is required.	WebGPU または WebGL2 に対応したブラウザーが必要です。
 	Open this from PPM	PPM から開いてください
+# The icons of Insert › Icons.
+icon	Arrow Right	右矢印
+icon	Arrow Left	左矢印
+icon	Arrow Up	上矢印
+icon	Arrow Down	下矢印
+icon	Swap	入れ替え
+icon	Mail	メール
+icon	Chat	チャット
+icon	Megaphone	メガホン
+icon	Bell	ベル
+icon	Inbox	受信トレイ
+icon	Folder	フォルダー
+icon	Briefcase	ブリーフケース
+icon	Bar Chart	棒グラフ
+icon	Person	人物
+icon	Smiley	スマイル
+icon	Add Person	人物を追加
+icon	Name Badge	名札
+icon	Leaf	葉
+icon	Pine Tree	松の木
+icon	Tulip	チューリップ
+icon	Mountain	山
+icon	Paw Print	足跡
+icon	Sun	太陽
+icon	Cloud	雲
+icon	Rain	雨
+icon	Lightning	稲妻
+icon	Moon	月
+icon	Snowflake	雪の結晶
+icon	Droplet	水滴
+icon	Hexagon	六角形
+icon	Check Mark	チェック マーク
+icon	Plus	プラス
+icon	Information	情報
+icon	Warning	警告
+icon	Question	疑問符
+icon	Flag	旗
+icon	Light Bulb	電球
+icon	Laptop	ノート PC
+icon	Mobile Phone	携帯電話
+icon	Wireless	ワイヤレス
+icon	Monitor	モニター
+icon	Battery	バッテリー
+icon	Code	コード
+icon	Power	電源
+icon	Car	自動車
+icon	Bicycle	自転車
+icon	Airplane	飛行機
+icon	Bus	バス
+icon	Sailboat	ヨット
+icon	Map Pin	地図のピン
+icon	Group	グループ
