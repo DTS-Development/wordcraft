@@ -15,6 +15,7 @@ use wordcraft_geom::Unit;
 
 use crate::WordApp;
 use crate::theme::{Tokens, semibold};
+use crate::widgets::ScrollingComboBox;
 
 thread_local! {
     // The unit dialogs and the ribbon show lengths in: File › Options › Advanced, copied from the
@@ -518,7 +519,7 @@ fn advanced(app: &mut WordApp, ui: &mut Ui) {
         let system_tag = if system.territory.is_empty() { system.language.clone() } else { format!("{}-{}", system.language, system.territory) };
         let automatic = crate::i18n::fmt(tl!("Automatic ({region})"), &[("region", system_tag.as_str())]);
         let shown = chosen.clone().unwrap_or_else(|| automatic.clone());
-        egui::ComboBox::from_id_salt("options_region").selected_text(shown).width(200.0).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("options_region").selected_text(shown).width(200.0).show_scrolling_ui(ui, |ui| {
             if ui.selectable_label(chosen.is_none(), automatic.as_str()).clicked() {
                 set(app, json!({"region": "auto"}));
             }
@@ -592,7 +593,7 @@ fn interface_size_picker(app: &mut WordApp, ui: &mut Ui) {
     let selected = size.percent().map_or_else(|| auto.clone(), |pct| format!("{pct}%"));
     ui.horizontal(|ui| {
         ui.label(tl!("Interface size:"));
-        egui::ComboBox::from_id_salt("interface_size").selected_text(selected).width(220.0).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("interface_size").selected_text(selected).width(220.0).show_scrolling_ui(ui, |ui| {
             if ui.selectable_label(size.is_auto(), auto).clicked() {
                 let _ = app.run("ui.interfaceSize", json!({"value": "auto"}));
             }
@@ -647,7 +648,7 @@ fn language_picker(app: &mut WordApp, ui: &mut Ui) {
     let current = if app.ui.language == AUTO { auto_label.clone() } else { Lang::from_pref(&app.ui.language).name().to_string() };
     ui.horizontal(|ui| {
         ui.label(tl!("Interface language:"));
-        egui::ComboBox::from_id_salt("interface_language").selected_text(current).width(220.0).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("interface_language").selected_text(current).width(220.0).show_scrolling_ui(ui, |ui| {
             if ui.selectable_label(app.ui.language == AUTO, auto_label.as_str()).clicked() {
                 let _ = app.run("ui.language", json!({"value": AUTO}));
             }

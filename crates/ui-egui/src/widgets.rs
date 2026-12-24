@@ -318,6 +318,23 @@ pub fn split(
     swatch: Option<Color32>,
     menu: impl FnOnce(&mut Ui, &mut WordApp),
 ) {
+    split_closing(ui, app, icon, tip, id, params, checked, swatch, egui::PopupCloseBehavior::CloseOnClick, menu);
+}
+
+/// [`split`] with a menu that closes as `close` says: `CloseOnClickOutside` for one that scrolls,
+/// whose entries then close it themselves.
+pub fn split_closing(
+    ui: &mut Ui,
+    app: &mut WordApp,
+    icon: &str,
+    tip: &str,
+    id: &str,
+    params: Value,
+    checked: bool,
+    swatch: Option<Color32>,
+    close: egui::PopupCloseBehavior,
+    menu: impl FnOnce(&mut Ui, &mut WordApp),
+) {
     // Host mode: a split button for a refused command is not drawn.
     if app.host_refusal(id, &Value::Null).is_err() {
         return;
@@ -349,7 +366,7 @@ pub fn split(
     if !on {
         return;
     }
-    egui::Popup::menu(&aresp).show(|ui| {
+    egui::Popup::menu(&aresp).close_behavior(close).show(|ui| {
         ui.set_min_width(180.0);
         menu(ui, app);
     });
@@ -980,8 +997,8 @@ fn combo_impl(
         }
         icons::paint(ui.painter(), Rect::from_center_size(ar.center(), vec2(DROPDOWN, DROPDOWN)), "dropdown", t.icon, t.accent);
         // The list drops from the box's left edge, as in Word, not from the arrow (#535).
-        // The font list closes on a chosen entry or a click outside it, not on its headings.
-        let close = if search { egui::PopupCloseBehavior::CloseOnClickOutside } else { egui::PopupCloseBehavior::CloseOnClick };
+        // The list closes on a chosen entry or a click outside it, not on its scroll bar or headings.
+        let close = egui::PopupCloseBehavior::CloseOnClickOutside;
         egui::Popup::menu(&aresp).anchor(resp.rect.union(ar)).close_behavior(close).show(|ui| {
             let item = |k: usize| items.get(k);
             let row = |k: usize| section_row(k, recent, &item);
@@ -1055,6 +1072,26 @@ fn combo_impl(
         }
     });
     out
+}
+
+/// `ComboBox::show_ui` for a list long enough to scroll. By default any click closes the list, one
+/// on its scroll bar too; here only a click outside it or on one of its entries does.
+pub trait ScrollingComboBox {
+    fn show_scrolling_ui<R>(self, ui: &mut Ui, entries: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>>;
+}
+
+impl ScrollingComboBox for egui::ComboBox {
+    fn show_scrolling_ui<R>(self, ui: &mut Ui, entries: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>> {
+        self.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
+            let out = entries(ui);
+            // The scroll bar takes drags as well as clicks; the entries only clicks.
+            let clicked = ui.ctx().interaction_snapshot(|s| s.clicked).and_then(|id| ui.ctx().read_response(id));
+            if clicked.is_some_and(|r| r.layer_id == ui.layer_id() && !r.sense.senses_drag()) {
+                ui.close();
+            }
+            out
+        })
+    }
 }
 
 /// Height of a row drawn by a combo's preview closure (`Previews::font_preview_fn`'s entries).
@@ -1939,5 +1976,66 @@ mod tests {
         assert_ne!(t.text_dim, menu);
         assert_ne!(t.hover, menu);
         out.drop_without_applying_deltas();
+    }
+
+    /// A short click on the size list's scroll bar closed the list.
+    #[test]
+    fn a_click_on_the_size_lists_scroll_bar_leaves_it_open() {
+        use crate::tests_popup_scroll::{click, click_bar, entry, is_open};
+        let sizes: Vec<String> = (8..40).map(|n| n.to_string()).collect();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(400.0, 600.0)).build_ui_state(
+            move |ui, picked: &mut Option<String>| {
+                if let Some(v) = combo(ui, "f", 60.0, "8", &sizes, None) {
+                    *picked = Some(v);
+                }
+            },
+            None,
+        );
+        h.run_steps(2);
+        let arrow = crate::tests_popup_scroll::button_of_width(&h, 16.0);
+        click(&mut h, arrow);
+        click_bar(&mut h, "size list");
+        assert!(is_open(&h), "the bar leaves the list open");
+        assert_eq!(h.state(), &None);
+        let at = entry(&h, "38");
+        click(&mut h, at);
+        assert_eq!(h.state().as_deref(), Some("38"), "the bar had scrolled the list to its end");
+        assert!(!is_open(&h), "an entry closes it");
+    }
+
+    /// The same for a dialog's drop-down, whose entries don't close it themselves.
+    #[test]
+    fn a_click_on_a_drop_downs_scroll_bar_leaves_it_open() {
+        use crate::tests_popup_scroll::{click, click_bar, entry, is_open};
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(400.0, 600.0)).build_ui_state(
+            |ui, value: &mut usize| {
+                egui::ComboBox::from_id_salt("long").selected_text("Pick").show_scrolling_ui(ui, |ui| {
+                    for i in 0..20 {
+                        ui.selectable_value(value, i, format!("Entry {i}"));
+                    }
+                });
+                ui.add_space(300.0);
+                ui.label("Outside");
+            },
+            0,
+        );
+        h.run_steps(2);
+        let button = h.get_by_role(egui::accesskit::Role::ComboBox).rect().center();
+        click(&mut h, button);
+        click_bar(&mut h, "drop-down");
+        assert!(is_open(&h), "the bar leaves the list open");
+        let at = entry(&h, "Entry 18");
+        click(&mut h, at);
+        assert_eq!(*h.state(), 18, "the bar had scrolled the list to its end");
+        assert!(!is_open(&h), "an entry closes it");
+        // The entry already chosen closes it too, and so does a click elsewhere.
+        for outside in [false, true] {
+            click(&mut h, button);
+            assert!(is_open(&h));
+            let at = if outside { h.get_by_label("Outside").rect().center() } else { entry(&h, "Entry 18") };
+            click(&mut h, at);
+            assert!(!is_open(&h));
+        }
     }
 }

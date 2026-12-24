@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use wordcraft_layout::DocLayout;
 
 use crate::theme::{Tokens, medium, regular};
+use crate::widgets::ScrollingComboBox;
 use crate::{WordApp, icons};
 
 /// The Print page's settings. Not saved with the document or the UI state.
@@ -85,7 +86,7 @@ const ORIENTATIONS: [(&str, &str); 3] = [("auto", "Auto orientation"), ("portrai
 fn choice(ui: &mut Ui, salt: &str, current: &mut String, items: &[(&str, &str)]) -> bool {
     let shown = items.iter().find(|(id, _)| *id == current.as_str()).map_or("", |(_, l)| *l);
     let mut changed = false;
-    egui::ComboBox::from_id_salt(salt).width(260.0).selected_text(tl!(shown)).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(salt).width(260.0).selected_text(tl!(shown)).show_scrolling_ui(ui, |ui| {
         for (id, label) in items {
             if ui.selectable_label(current == id, tl!(label)).clicked() && current != id {
                 *current = (*id).to_string();

@@ -7,6 +7,8 @@ use std::cmp::Ordering;
 
 use egui::RichText;
 
+use crate::widgets::ScrollingComboBox;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Contributor {
     pub login: &'static str,
@@ -224,7 +226,7 @@ pub fn contributors_ui(ui: &mut egui::Ui, links: bool) {
         }
         ui.separator();
         ui.label(tl!("Sort"));
-        egui::ComboBox::from_id_salt("credits_sort").selected_text(tl!(v.key.label().0)).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("credits_sort").selected_text(tl!(v.key.label().0)).show_scrolling_ui(ui, |ui| {
             for k in SortKey::ALL {
                 if ui.selectable_label(v.key == k, tl!(k.label().0)).clicked() {
                     v.key = k;

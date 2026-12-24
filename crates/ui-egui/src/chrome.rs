@@ -132,7 +132,8 @@ fn undo_list_button(ui: &mut Ui, app: &mut WordApp, enabled: bool) {
     let c = if enabled { t.icon } else { t.text_disabled };
     icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(9.0, 9.0)), "dropdown", c, c);
     let resp = resp.on_hover_text(tl!("Undo History"));
-    egui::Popup::menu(&resp).show(|ui| undo_list(ui, app));
+    // It scrolls: a click on its bar leaves it open. Its rows close it themselves.
+    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| undo_list(ui, app));
 }
 
 /// The Undo list (#701): recent steps, newest first. Hovering a row highlights it and every newer
@@ -930,5 +931,31 @@ mod tests {
             assert!(drawn(&h, id), "{id} is back");
         }
         assert!(h.ctx.read_response(qat_menu_button_id()).is_some());
+    }
+
+    /// A short click on the Undo list's scroll bar closed the list.
+    #[test]
+    fn a_click_on_the_undo_lists_scroll_bar_leaves_it_open() {
+        use crate::tests_popup_scroll::{click, click_bar, is_open, new_app, window};
+        let mut a = new_app();
+        for _ in 0..15 {
+            a.run("text.insert", json!({"text": "word"})).unwrap();
+            a.run("select.all", json!({})).unwrap();
+            a.run("format.bold", json!({})).unwrap();
+            a.run("format.italic", json!({})).unwrap();
+            a.run("caret.docEnd", json!({})).unwrap();
+        }
+        let steps = a.session.undo_history().len();
+        assert!(steps > 18, "{steps} steps fill more than the list shows");
+        let mut h = window(a, |ui, app| title_bar(app, ui));
+        let arrow = h.ctx.read_response(undo_list_button_id()).unwrap().rect.center();
+        click(&mut h, arrow);
+        click_bar(&mut h, "Undo list");
+        assert!(is_open(&h), "the bar leaves the list open");
+        assert_eq!(h.state().session.undo_history().len(), steps, "and undoes nothing");
+        let last = h.ctx.read_response(undo_list_row_id(steps - 1)).unwrap().rect.center();
+        click(&mut h, last);
+        assert_eq!(h.state().session.undo_history().len(), 0, "the bar had scrolled the list to its end");
+        assert!(!is_open(&h), "a step closes it");
     }
 }

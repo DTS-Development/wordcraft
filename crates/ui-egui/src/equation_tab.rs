@@ -66,7 +66,8 @@ fn math_menu_button(ui: &mut Ui, app: &mut WordApp, picture: &str, label: &str, 
         y += LABEL_PITCH;
     }
     let resp = resp.on_hover_text(label.replace('\n', " "));
-    egui::Popup::menu(&resp).show(|ui| {
+    // These menus scroll: a click on the bar leaves them open. Their tiles close them themselves.
+    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ui.set_min_width(260.0);
         menu(ui, app);
     });
@@ -173,7 +174,7 @@ pub fn insert_button(ui: &mut Ui, app: &mut WordApp) {
         let _ = app.run("insert.equation", json!({}));
         app.canvas.want_focus = true;
     }
-    egui::Popup::menu(&rb).show(|ui| builtin_menu(ui, app));
+    egui::Popup::menu(&rb).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| builtin_menu(ui, app));
 }
 
 /// The Symbols group: a strip of the current set's symbols, and a menu with every set.
@@ -377,4 +378,49 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests_popup_scroll::{click, click_bar, is_open, new_app, window};
+
+    fn equations(app: &WordApp) -> usize {
+        app.session.undo_history().len()
+    }
+
+    /// A short click on the scroll bar of an equation gallery closed it.
+    #[test]
+    fn a_click_on_a_gallerys_scroll_bar_leaves_it_open() {
+        let mut h = window(new_app(), |ui, app| {
+            ui.horizontal(|ui| {
+                math_menu_button(ui, app, "x", "Equation", builtin_menu);
+                ui.add_space(30.0);
+                insert_button(ui, app);
+                ui.add_space(30.0);
+                math_menu_button(ui, app, "x", "Brackets", |ui, app| structure_menu(ui, app, "bracket"));
+            });
+        });
+        // Where the three buttons are: the clickable areas, from the left.
+        let mut buttons: Vec<egui::Rect> =
+            h.ctx.interactive_rects_last_pass().into_iter().filter(|r| r.width() < 200.0 && r.width() > 40.0).collect();
+        buttons.sort_by(|a, b| a.min.x.total_cmp(&b.min.x).then(a.min.y.total_cmp(&b.min.y)));
+        assert_eq!(buttons.len(), 4, "a button, a split button's halves, a button: {buttons:?}");
+        for (what, i) in [("Equation", 0usize), ("Insert Equation", 2), ("Brackets", 3)] {
+            let before = equations(h.state());
+            click(&mut h, buttons[i].center());
+            click_bar(&mut h, what);
+            assert!(is_open(&h), "{what}: the bar leaves the menu open");
+            assert_eq!(equations(h.state()), before, "{what}: and inserts nothing");
+            // A tile in the middle of the list.
+            let r = crate::tests_popup_scroll::bar(&h).unwrap();
+            let mut y = r.min.y + 8.0;
+            while is_open(&h) && y < r.max.y {
+                click(&mut h, pos2(r.min.x - 200.0, y));
+                y += 16.0;
+            }
+            assert!(!is_open(&h), "{what}: an equation closes it");
+            assert!(equations(h.state()) > before, "{what}: and is inserted");
+        }
+    }
 }

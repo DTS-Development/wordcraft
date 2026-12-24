@@ -11,6 +11,7 @@ use crate::WordApp;
 use crate::dialogs::{buttons, color_menu};
 use crate::options::MeasureExt;
 use crate::theme::{Tokens, semibold};
+use crate::widgets::ScrollingComboBox;
 
 /// Stops closer than this (points) are the same stop.
 /// A leader choice: the value, its menu label (translated), and the fill the closed box shows.
@@ -608,7 +609,7 @@ fn lines(ui: &mut Ui, id: &str, l: &mut LineForm, theme: &[Rgb], fill: Option<Rg
         ui.vertical(|ui| {
             ui.label(tl!("Style:"));
             let current = STYLES.iter().find(|(s, _)| *s == l.style).map(|(_, n)| *n).unwrap_or("Single");
-            egui::ComboBox::from_id_salt((id, "style")).selected_text(tl!(current)).width(120.0).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt((id, "style")).selected_text(tl!(current)).width(120.0).show_scrolling_ui(ui, |ui| {
                 for (s, n) in STYLES {
                     ui.selectable_value(&mut l.style, s, tl!(n));
                 }
@@ -619,7 +620,7 @@ fn lines(ui: &mut Ui, id: &str, l: &mut LineForm, theme: &[Rgb], fill: Option<Rg
             egui::ComboBox::from_id_salt((id, "width"))
                 .selected_text(crate::i18n::fmt(tl!("{n} pt"), &[("n", &l.width.to_string())]))
                 .width(120.0)
-                .show_ui(ui, |ui| {
+                .show_scrolling_ui(ui, |ui| {
                     for w in WIDTHS {
                         ui.selectable_value(&mut l.width, w, crate::i18n::fmt(tl!("{n} pt"), &[("n", &w.to_string())]));
                     }

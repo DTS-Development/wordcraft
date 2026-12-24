@@ -3054,6 +3054,8 @@ fn control_click_as_secondary(events: &mut [egui::Event], held: &mut bool) {
 mod test_alone;
 #[cfg(test)]
 mod tests_perf;
+#[cfg(test)]
+mod tests_popup_scroll;
 
 #[cfg(test)]
 mod tests {

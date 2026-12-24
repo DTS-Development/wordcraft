@@ -20,6 +20,7 @@ use wordcraft_engine::cmd::objects::fit_size;
 use crate::WordApp;
 use crate::options::MeasureExt;
 use crate::theme::semibold;
+use crate::widgets::ScrollingComboBox;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "form", rename_all = "camelCase")]
@@ -536,7 +537,7 @@ fn envelopes_ui(app: &mut WordApp, ui: &mut Ui, f: &mut EnvelopeForm) -> bool {
     ui.horizontal(|ui| {
         ui.label(tl!("Envelope size:"));
         let label = |i: usize| ENVELOPE_SIZES.get(i).map(|(n, w, h)| envelope_label(n, *w, *h)).unwrap_or_default();
-        egui::ComboBox::from_id_salt("env_size").selected_text(label(f.size)).width(220.0).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("env_size").selected_text(label(f.size)).width(220.0).show_scrolling_ui(ui, |ui| {
             for i in 0..ENVELOPE_SIZES.len() {
                 ui.selectable_value(&mut f.size, i, label(i));
             }
@@ -653,7 +654,7 @@ fn labels_ui(app: &mut WordApp, ui: &mut Ui, f: &mut LabelsForm) -> bool {
     });
     ui.horizontal(|ui| {
         ui.label(tl!("Label:"));
-        egui::ComboBox::from_id_salt("label_product").selected_text(product_label(f.product)).width(300.0).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("label_product").selected_text(product_label(f.product)).width(300.0).show_scrolling_ui(ui, |ui| {
             for i in 0..LABEL_PRODUCTS.len() {
                 ui.selectable_value(&mut f.product, i, product_label(i));
             }
@@ -801,7 +802,7 @@ impl SortForm {
 fn sort_ui(app: &mut WordApp, ui: &mut Ui, f: &mut SortForm) -> bool {
     heading(ui, "Sort by");
     ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt("sort_column").selected_text(f.column_label(f.column)).width(180.0).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("sort_column").selected_text(f.column_label(f.column)).width(180.0).show_scrolling_ui(ui, |ui| {
             for i in 0..f.headers.len() {
                 let label = f.column_label(i);
                 ui.selectable_value(&mut f.column, i, label);

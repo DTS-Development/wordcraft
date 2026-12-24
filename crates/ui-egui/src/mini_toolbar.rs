@@ -263,9 +263,7 @@ fn content(app: &mut WordApp, ui: &mut egui::Ui, t: &Tokens) {
         });
         let fc = app.canvas.last_font_color.clone();
         let sw = wordcraft_doc::Rgb::parse(&fc).map(crate::theme::c32);
-        widgets::split(ui, app, "fontcolor", "Font Color", "format.color", json!({"color": fc}), false, sw, |ui, app| {
-            font_color_menu(ui, app);
-        });
+        font_color_button(ui, app, &fc, sw);
         sep(ui, t);
 
         use wordcraft_doc::Align as A;
@@ -308,6 +306,12 @@ pub(crate) fn highlight_menu(ui: &mut egui::Ui, app: &mut WordApp) {
         widgets::run_from_ribbon(app, "format.highlight", json!({"color": "none"}));
         ui.close();
     }
+}
+
+/// The Font Color split button. Its menu scrolls, so a click on the bar leaves it open.
+fn font_color_button(ui: &mut egui::Ui, app: &mut WordApp, color: &str, swatch: Option<egui::Color32>) {
+    let close = egui::PopupCloseBehavior::CloseOnClickOutside;
+    widgets::split_closing(ui, app, "fontcolor", "Font Color", "format.color", json!({"color": color}), false, swatch, close, font_color_menu);
 }
 
 /// Font colour: Automatic, the colour grid, Recent Colors and More Colors… (#606).
@@ -686,5 +690,28 @@ mod tests {
         let arrow = highlight_arrow(&h);
         click_at(&mut h, pos2(arrow.min.x - 12.0, arrow.center().y));
         assert_eq!(format_state(&mut h).get("highlight"), Some(&Value::Null), "the button applies No Color, not yellow again");
+    }
+
+    /// A short click on the scroll bar of the font colours closed them.
+    #[test]
+    fn a_click_on_the_font_colours_scroll_bar_leaves_them_open() {
+        use crate::tests_popup_scroll::{bar, click, click_bar, is_open, new_app, window};
+        for recent in [false, true] {
+            let mut a = new_app();
+            if recent {
+                a.ui.recent_colors = (0..10).map(|i| format!("12345{i}")).collect();
+            }
+            let mut h = window(a, |ui, app| font_color_button(ui, app, "FF0000", None));
+            let arrow = crate::tests_popup_scroll::button_of_width(&h, 11.0);
+            click(&mut h, arrow);
+            assert!(is_open(&h));
+            click_bar(&mut h, "font colours");
+            assert!(is_open(&h), "the bar leaves the menu open");
+            // More Colors… is the last row, in view once the bar has scrolled the menu to its end.
+            let bar = bar(&h).unwrap();
+            click(&mut h, pos2(bar.min.x - 100.0, bar.max.y - 12.0));
+            assert!(h.state().colors.is_some(), "More Colors… opens the dialog");
+            assert!(!is_open(&h), "and closes the menu");
+        }
     }
 }
