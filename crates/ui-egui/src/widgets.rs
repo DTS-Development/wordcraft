@@ -462,8 +462,10 @@ pub fn group_titled(ui: &mut Ui, id_title: &str, title: &str, launcher: Option<&
             if content.response.rect.height() > CONTENT_H + 0.5 {
                 TALL_GROUPS.with(|g| g.borrow_mut().push(format!("{id_title}: {:.1}", content.response.rect.height())));
             }
-            // The title's width counts only for a group that drew something.
-            let drew = content.response.rect.width() > 0.5;
+            // The title's width counts only for a group that drew something. A hidden button takes
+            // no width, but the spacing between it and the next stays: a point each, so several
+            // hidden ones add up. The narrowest button is 24 wide.
+            let drew = content.response.rect.width() > 16.0;
             if drew {
                 ui.set_min_width(label_w + if launcher.is_some() { 22.0 } else { 10.0 });
             }

@@ -8337,6 +8337,35 @@ mod tests {
         assert!(width(Some(false)) < 0.5, "every control hidden: no room, no title");
     }
 
+    /// The Zotero tab's groups, as the ribbon drew them in a window `width` wide.
+    fn zotero_groups(locked: bool, width: f32) -> Vec<String> {
+        let mut a = app();
+        if locked {
+            a.session.lock_to_host();
+        }
+        a.ui.tab = "Zotero".into();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(width, 900.0)).build_ui_state(
+            |ui, app: &mut WordApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            a,
+        );
+        h.run_steps(8);
+        ribbon_fit::drawn_titles(&h.ctx, "Zotero")
+    }
+
+    /// A host page has no Zotero: groups of nothing but its commands leave no title behind, however
+    /// many buttons they hid, in a wide window and in a narrow one.
+    #[test]
+    fn zotero_groups_with_no_buttons_left_are_not_drawn() {
+        for width in [1800.0, 320.0] {
+            assert_eq!(zotero_groups(false, width), ["Citations", "Bibliography", "Document"], "no lock, {width}");
+            assert_eq!(zotero_groups(true, width), ["Citations"], "locked, {width}");
+        }
+    }
+
     /// The zoom buttons and the slider follow `view.zoomIn`/`view.zoom`/`view.zoomOut`; reading
     /// zoom is one command for all three.
     #[test]
