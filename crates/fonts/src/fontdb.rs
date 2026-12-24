@@ -344,7 +344,7 @@ pub struct FontDb {
     /// bundled font, so names nothing has don't draw in the upload.
     replaced_fallback: RwLock<Vec<Arc<FontFace>>>,
     /// Every bundled face an uploaded font of the same name replaced. No name finds one; it only
-    /// draws the characters its replacement lacks ([`FontDb::with_replaced`]).
+    /// draws the characters its replacement lacks ([`with_replaced`]).
     replaced: RwLock<Vec<Arc<FontFace>>>,
     #[cfg(not(target_arch = "wasm32"))]
     catalog: RwLock<Vec<CatalogEntry>>,
@@ -605,8 +605,9 @@ const RUN_FALLBACK_CACHE_CHARS: usize = 1 << 20;
 /// families first, as the per-character fallback ranks them; then the fallback family, upright,
 /// nearest to regular weight.
 ///
-/// The PPM build's Japanese face comes after every other one ([`last_resort`]).
-fn fallback_order(faces: &[Arc<FontFace>], rtl: bool, complex: Option<char>) -> Vec<&Arc<FontFace>> {
+/// The PPM build's Japanese face comes after every other one ([`last_resort`]). An upload ranks as
+/// the one of the bundled faces `replaced` that it replaced ([`ranked_as`]).
+fn fallback_order<'a>(faces: &'a [Arc<FontFace>], replaced: &[Arc<FontFace>], rtl: bool, complex: Option<char>) -> Vec<&'a Arc<FontFace>> {
     let mut order: Vec<&Arc<FontFace>> = faces.iter().collect();
     let rank =
         |f: &FontFace| if rtl { RTL_FALLBACKS.iter().position(|n| f.family.eq_ignore_ascii_case(n)).unwrap_or(RTL_FALLBACKS.len()) } else { 0 };
@@ -615,9 +616,27 @@ fn fallback_order(faces: &[Arc<FontFace>], rtl: bool, complex: Option<char>) -> 
         None => (false, 0),
     };
     order.sort_by_key(|f| {
+        let f = ranked_as(f, replaced);
         (last_resort(f), rank(f), shaping(f), !f.family.eq_ignore_ascii_case(FALLBACK_FAMILY), f.italic, (f.weight - 400.0).abs() as i32)
     });
     order
+}
+
+/// The face whose weight, slant and tables rank `f` among the fallbacks: the bundled one it replaced,
+/// or itself. An upload whose file says another weight would else leave the place it took.
+fn ranked_as<'a>(f: &'a FontFace, replaced: &'a [Arc<FontFace>]) -> &'a FontFace {
+    replaced.iter().find(|r| r.same_name(f)).map_or(f, |r| r)
+}
+
+/// `order` with each bundled face an upload replaced right after its replacement, so the
+/// characters the upload lacks draw as they did before it.
+fn with_replaced(order: Vec<&Arc<FontFace>>, replaced: &[Arc<FontFace>]) -> Vec<Arc<FontFace>> {
+    let mut out = Vec::with_capacity(order.len() + replaced.len());
+    for f in order {
+        out.push(f.clone());
+        out.extend(replaced.iter().filter(|r| r.same_name(f)).cloned());
+    }
+    out
 }
 
 /// The PPM build's Japanese face: it draws only what no other face has, those added while the app
@@ -1052,6 +1071,10 @@ impl FontDb {
 
     fn read_faces(&self) -> std::sync::RwLockReadGuard<'_, Vec<Arc<FontFace>>> {
         self.faces.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn read_replaced(&self) -> std::sync::RwLockReadGuard<'_, Vec<Arc<FontFace>>> {
+        self.replaced.read().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The system font catalog, scanned first if it hasn't been yet.
@@ -1568,7 +1591,9 @@ impl FontDb {
     /// character is the one it picks (scripts with families of their own aside).
     pub fn sort_by_fallback(&self, faces: &mut [Arc<FontFace>]) {
         let loaded = self.read_faces();
-        let order: HashMap<u32, usize> = self.with_replaced(fallback_order(&loaded, false, None)).into_iter().enumerate().map(|(i, f)| (f.id, i)).collect();
+        let replaced = self.read_replaced();
+        let order = with_replaced(fallback_order(&loaded, &replaced, false, None), &replaced);
+        let order: HashMap<u32, usize> = order.into_iter().enumerate().map(|(i, f)| (f.id, i)).collect();
         faces.sort_by_key(|f| order.get(&f.id).copied().unwrap_or(usize::MAX));
     }
 
@@ -1592,21 +1617,9 @@ impl FontDb {
     fn styled_like(&self, base: &FontFace, style: &str, exclude: u32, covers: impl Fn(&FontFace) -> bool) -> Option<Arc<FontFace>> {
         let fits = |f: &Arc<FontFace>| f.family.eq_ignore_ascii_case(&base.family) && covers(f) && f.id != exclude;
         Some(self.face(&base.family, style)).filter(fits).or_else(|| {
-            let replaced = self.replaced.read().unwrap_or_else(|e| e.into_inner());
+            let replaced = self.read_replaced();
             replaced.iter().find(|f| norm(&f.style) == norm(style) && fits(f)).cloned()
         })
-    }
-
-    /// `order` with each bundled face an upload replaced right after its replacement, so the
-    /// characters the upload lacks draw as they did before it.
-    fn with_replaced(&self, order: Vec<&Arc<FontFace>>) -> Vec<Arc<FontFace>> {
-        let replaced = self.replaced.read().unwrap_or_else(|e| e.into_inner());
-        let mut out = Vec::with_capacity(order.len() + replaced.len());
-        for f in order {
-            out.push(f.clone());
-            out.extend(replaced.iter().filter(|r| r.same_name(f)).cloned());
-        }
-        out
     }
 
     /// The fallback search, cached per (character, excluded face) until more faces load.
@@ -1690,6 +1703,7 @@ impl FontDb {
     /// The best loaded face covering `c`, and the number of loaded faces it was chosen from.
     fn loaded_fallback(&self, c: char, exclude: u32) -> (Option<Arc<FontFace>>, usize) {
         let faces = self.read_faces();
+        let replaced = self.read_replaced();
         let mut order: Vec<&Arc<FontFace>> = faces.iter().collect();
         // Right-to-left letters prefer a font made for the script, so a word isn't split across
         // fonts (that breaks Arabic joining).
@@ -1705,9 +1719,10 @@ impl FontDb {
         let complex = crate::needs_layout_tables(c);
         let shaping = |f: &FontFace| if complex { (!f.has_layout_tables(), crate::fallback_rank(c, &f.family)) } else { (false, 0) };
         order.sort_by_key(|f| {
+            let f = ranked_as(f, &replaced);
             (last_resort(f), rank(f), shaping(f), !f.family.eq_ignore_ascii_case(FALLBACK_FAMILY), f.italic, (f.weight - 400.0).abs() as i32)
         });
-        (self.with_replaced(order).into_iter().find(|f| f.id != exclude && f.covers(c)), faces.len())
+        (with_replaced(order, &replaced).into_iter().find(|f| f.id != exclude && f.covers(c)), faces.len())
     }
 
     /// One fallback face for a run: the first face in the fallback order that covers **every**
@@ -1792,7 +1807,8 @@ impl FontDb {
         // A complex-script character picks the families its script prefers (the lowest one: the
         // run's characters come sorted).
         let complex = chars.iter().copied().find(|c| crate::needs_layout_tables(*c));
-        self.with_replaced(fallback_order(&faces, rtl, complex)).into_iter().find(|f| f.id != exclude && chars.iter().all(|c| f.covers(*c)))
+        let replaced = self.read_replaced();
+        with_replaced(fallback_order(&faces, &replaced, rtl, complex), &replaced).into_iter().find(|f| f.id != exclude && chars.iter().all(|c| f.covers(*c)))
     }
 
     /// Load a system font covering `c` (preferred fallback families first, then any cataloged

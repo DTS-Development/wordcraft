@@ -778,6 +778,17 @@ pub(crate) mod tests {
         super::super::mini_font(&t)
     }
 
+    /// `font` saying it has `weight` (OS/2 usWeightClass), whatever its style is called.
+    #[cfg(feature = "ppm-host")]
+    fn weighing(font: &[u8], weight: u16) -> Vec<u8> {
+        let with = |mut data: Vec<u8>| {
+            data[4..6].copy_from_slice(&weight.to_be_bytes());
+            data
+        };
+        let t: Vec<_> = tables(font).into_iter().map(|(tag, data)| if &tag == b"OS/2" { (tag, with(data)) } else { (tag, data) }).collect();
+        super::super::mini_font(&t)
+    }
+
     /// Which face draws each of `text`'s characters in `family`, as the layout picks them: the
     /// family's own face, then one face for all it lacks, then a face for each.
     #[cfg(feature = "ppm-host")]
@@ -813,6 +824,9 @@ pub(crate) mod tests {
         let (full, coding) = (ppm_font("Black Han Sans", "Regular"), ppm_font("NanumGothicCoding", "Bold"));
         let part = only(full, "가A");
         let part_bold = only(coding, "가A");
+        // Files whose weight isn't the bundled face's: nearer to and farther from regular.
+        let (light, medium, black) = (weighing(full, 300), weighing(full, 500), weighing(coding, 900));
+        let part_medium = weighing(&part, 500);
         let g = "NanumGothic";
         let cases: Vec<(&str, Vec<(&str, &[u8])>)> = vec![
             ("none", vec![]),
@@ -825,6 +839,11 @@ pub(crate) mod tests {
             ("part, Regular+Bold", vec![(g, &part), (g, &part_bold)]),
             ("part, then Regular", vec![(g, &part), (g, full)]),
             ("Regular, then part", vec![(g, full), (g, &part)]),
+            ("Regular of 300", vec![(g, &light)]),
+            ("Regular of 500", vec![(g, &medium)]),
+            ("Regular of 500+Bold of 900", vec![(g, &medium), (g, &black)]),
+            ("part, Regular of 500", vec![(g, &part_medium)]),
+            ("Regular of 500, then Regular", vec![(g, &medium), (g, full)]),
         ];
         let mut table = Vec::new();
         for (case, uploads) in &cases {
@@ -858,7 +877,7 @@ pub(crate) mod tests {
                 ("none" | "other name" | "Korean name", true) => (b, b),
                 // The bundled Bold stays: only Regular was uploaded.
                 (_, true) if !case.contains("Bold") => (b, b),
-                ("part, Regular" | "Regular, then part", false) | ("part, Regular+Bold", false) => (ur, r),
+                ("part, Regular" | "Regular, then part" | "part, Regular+Bold" | "part, Regular of 500", false) => (ur, r),
                 ("part, Regular+Bold", true) => (ub, b),
                 (_, false) => (ur, ur),
                 (_, true) => (ub, ub),
