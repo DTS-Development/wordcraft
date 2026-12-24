@@ -100,11 +100,13 @@ fn document(h: &Harness<'static, WordApp>) -> String {
     format!("{:?}", h.state().session.doc)
 }
 
-/// A letter, Backspace and Delete, each checked against the document as it was.
-fn type_into(h: &mut Harness<'static, WordApp>, what: &str) {
+/// A letter, Backspace, Delete and, with `enter`, Enter, each checked against the document as it was.
+fn type_into(h: &mut Harness<'static, WordApp>, what: &str, enter: bool) {
     let before = document(h);
     let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
-    for e in [egui::Event::Text("Z".into()), key(egui::Key::Backspace), key(egui::Key::Delete)] {
+    for e in
+        [egui::Event::Text("Z".into()), key(egui::Key::Backspace), key(egui::Key::Delete)].into_iter().chain(enter.then(|| key(egui::Key::Enter)))
+    {
         let name = format!("{e:?}");
         h.event(e);
         h.run_steps(2);
@@ -145,7 +147,8 @@ fn keys_after_a_click_on_a_drop_downs_scroll_bar_leave_the_document_alone() {
                 let what = format!("{name} {at:?}");
                 click_bar(&mut h, &what);
                 assert!(is_open(&h), "{what}: the bar leaves the list open");
-                type_into(&mut h, &what);
+                // Enter is the dialog's OK, list open or not.
+                type_into(&mut h, &what, false);
                 opened.push(what);
             }
         }
@@ -185,6 +188,8 @@ fn keys_after_a_click_on_a_menus_scroll_bar_leave_the_document_alone() {
         let mini = h.ctx.data(|d| d.get_temp::<[Rect; 2]>(crate::mini_toolbar::shown_id())).map_or(Rect::NOTHING, |[bar, _]| bar);
         let controls: Vec<Rect> =
             h.ctx.interactive_rects_last_pass().into_iter().filter(|r| small(r) && (r.max.y < 190.0 || mini.contains(r.center()))).collect();
+        let undo_list = h.ctx.read_response(crate::chrome::undo_list_button_id()).unwrap().rect;
+        let mut undo_list_typed = false;
         let mut opened = Vec::new();
         for r in controls {
             let mut h = start();
@@ -195,11 +200,13 @@ fn keys_after_a_click_on_a_menus_scroll_bar_leave_the_document_alone() {
             let what = format!("{tab} {r:?}");
             click_bar(&mut h, &what);
             if is_open(&h) {
-                type_into(&mut h, &what);
+                type_into(&mut h, &what, true);
+                undo_list_typed |= undo_list.contains(r.center());
                 opened.push(what);
             }
         }
         assert!(opened.len() >= least, "{tab}: {opened:?}");
+        assert!(undo_list_typed, "{tab}: the Undo list is among them: {opened:?}");
     }
 }
 
@@ -233,6 +240,7 @@ fn keys_after_enter_or_a_bar_click_in_the_font_box_leave_the_document_alone() {
                 .expect("the list scrolls");
             click(&mut h, pos2(bar.center().x, bar.max.y - 14.0));
         }
-        type_into(&mut h, if enter { "after Enter" } else { "after a bar click" });
+        // After a bar click the box has the keyboard, and Enter picks a font.
+        type_into(&mut h, if enter { "after Enter" } else { "after a bar click" }, enter);
     }
 }
